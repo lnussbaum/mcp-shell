@@ -38,25 +38,22 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   `wait_for(marker, start=pos)` scans that buffer by offset. Never read the
   PTY fd in waiters — concurrent fd reads steal prompt bytes (this bug
   already happened once). Feed answers only after the prompt appeared.
-- `daemon_call_tool(...)` opens a NEW MCP session per call, so every call
-  sees a session-auth prompt followed by the command prompt. Use its
-  `answer=` / `session_answer=` parameters; don't hand-roll the sequence.
+- `daemon_call_tool(...)` opens a NEW MCP session per call and waits for the
+  single command prompt. Use its `answer=` parameter; don't hand-roll the
+  sequence.
 - Tests pick free ports; a daemon already listening on 7801 does not
   collide with the suite.
 
 ## MCP SDK gotchas (mcp 2.x; pinned `>=2.3,<3`, verified on 2.3.0)
 
 - The high-level server is `MCPServer` (`mcp.server.mcpserver`), not `FastMCP`.
-- Session identity inside a tool: `ctx.headers["mcp-session-id"]`. Plain
-  `ctx.session_id` / `ctx.connection` do NOT exist on the mcpserver
-  `Context` (AttributeError — it is a different class than the low-level one).
 - `open_process()` is an async factory: `async with await open_process(...)`.
 - `/dev/tty` needs raw fd I/O (`os.open` + byte-wise `os.read`);
   `open("/dev/tty", "r+")` raises `io.UnsupportedOperation` (ttys are not
   seekable).
 - HTTP middleware must NEVER read request bodies — the transport downstream
   starves and the POST hangs forever (symptom: "request received, nothing
-  happens"). The teardown middleware stays header-only.
+  happens").
 - Terminal prompts must run off the event loop (`asyncio.to_thread`) and be
   serialized (`_prompt_lock`), or a blocked `os.read` freezes the server.
 

@@ -5,12 +5,10 @@ Spawns the daemon over a real PTY (login_tty gives it a genuine controlling
 terminal, like a human launch) and drives it over real streamable-HTTP MCP
 connections:
 
-  session authorization, per-command approval, command refusal, session
-  refusal, credential-less HTTP reachability, no-tty fail-closed (with
-  session auth on and off), no-shell literal metacharacters,
-  missing executable, bad cwd, cwd, environment inheritance and stripping,
-  MCP_SHELL_ENV restriction, timeout kill, usage error on an unknown run
-  mode.
+  per-command approval, command refusal, credential-less HTTP reachability,
+  no-tty fail-closed, no-shell literal metacharacters, missing executable,
+  bad cwd, cwd, environment inheritance and stripping, MCP_SHELL_ENV
+  restriction, timeout kill, usage error on an unknown run mode.
 
 Run:  .venv/bin/python test_mcp_shell.py
 """
@@ -212,16 +210,14 @@ async def daemon_call_tool(
     *,
     cwd: str | None = None,
     answer: str | None = "y",
-    session_answer: str | None = "y",
     label: str = "",
 ) -> tuple[bool, str]:
     """Call run_command over HTTP against a running daemon.
 
-    Handles the prompt sequence: session-auth prompt first (once per
-    session), then the per-command prompt. Feeds each answer only after its
-    prompt appeared — like a human reading then typing. Prompt detection
-    scans the daemon's PTY buffer from this call's start offset, so prompts
-    from earlier tests are never re-matched.
+    Waits for the command prompt, then feeds the answer only after its prompt
+    appeared — like a human reading then typing. Prompt detection scans the
+    daemon's PTY buffer from this call's start offset, so prompts from earlier
+    tests are never re-matched. answer=None leaves the command prompt pending.
     """
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -257,28 +253,17 @@ async def daemon_call_tool(
             return "call"
         return "prompt" if prompt_wait.result() else "none"
 
-    # Session-auth prompt (first tools/call of this session only).
-    outcome = await wait_prompt_or_call("Authorize this session")
+    outcome = await wait_prompt_or_call("Approve?")
     if outcome == "call":
-        # Call finished before any session prompt: session auth off, or a
-        # fast failure (missing terminal).
+        # Call finished before any prompt: a fast failure (missing terminal).
         return _task_result(task, label)
     if outcome == "none":
         task.cancel()
-        return False, f"{label}: session prompt never appeared"
-    if session_answer is None:
+        return False, f"{label}: command prompt never appeared"
+    if answer is None:
         task.cancel()
-        return False, f"{label}: session prompt appeared but no answer configured"
-    daemon.feed_answer(session_answer)
-
-    if answer is not None:
-        outcome = await wait_prompt_or_call("Approve?")
-        if outcome == "call":
-            return _task_result(task, label)
-        if outcome == "none":
-            task.cancel()
-            return False, f"{label}: command prompt never appeared"
-        daemon.feed_answer(answer)
+        return False, f"{label}: command prompt left pending"
+    daemon.feed_answer(answer)
     try:
         return await task
     except Exception as e:  # noqa: BLE001 — harness must not crash the suite
@@ -327,16 +312,18 @@ async def main() -> None:
     daemon = Daemon(port)
     await daemon_start_and_wait(daemon)
     try:
+        pos = daemon.buffer_len()
         ok, text = await daemon_call_tool(daemon, ["echo", "via-http"], label="first")
+        prompt = daemon._buf[pos:]
         check(
-            "daemon/tty-approve: session authorized, command runs",
-            ok and "via-http" in text,
+            "daemon/tty-approve: command runs with no session prompt",
+            ok and "via-http" in text and b"Authorize this session" not in prompt,
             text[:200],
         )
 
         ok, text = await daemon_call_tool(daemon, ["echo", "second"], label="second")
         check(
-            "daemon/tty-second: fresh session re-authorized, command runs",
+            "daemon/tty-second: a fresh MCP session needs no authorization",
             ok and "second" in text,
             text[:200],
         )
@@ -348,20 +335,11 @@ async def main() -> None:
             text[:200],
         )
 
-        ok, text = await daemon_call_tool(
-            daemon, ["echo", "no-session"], session_answer="n", answer=None, label="session-refuse"
-        )
-        check(
-            "daemon/session-refuse: refused session means no command",
-            (not ok) and "not authorized" in text.lower(),
-            text[:200],
-        )
     finally:
         await daemon.stop()
 
     # --- daemon: a plain HTTP probe still reaches the endpoint ---------------
-    # (The terminal is the only auth gate; transport-level reachability is
-    # expected — the session gate inside the tool refuses unauthorized use.)
+    # (The terminal is the only gate; transport-level reachability is expected.)
     port = _free_port()
     daemon = Daemon(port)
     await daemon_start_and_wait(daemon)
@@ -405,51 +383,9 @@ async def main() -> None:
         else:
             raise TimeoutError("no-tty daemon never listened")
 
-        # With session auth ON (default): the session prompt itself cannot be
-        # shown, so the call must fail closed fast.
         ok, text = await call_tool_daemon_raw(port, ["echo", "no-tty"])
         check(
-            "daemon/no-tty: session-auth prompt fails closed with clear error",
-            (not ok) and "not authorized" in text.lower(),
-            text[:200],
-        )
-    finally:
-        proc.terminate()
-        await proc.wait()
-
-    # --- daemon without a tty, session auth OFF: per-command prompt fails ----
-    port = _free_port()
-    env = {
-        "MCP_SHELL_PORT": str(port),
-        "MCP_SHELL_SESSION_AUTH": "0",
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
-    }
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        str(SERVER),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env=env,
-    )
-    try:
-        deadline = asyncio.get_event_loop().time() + 10
-        while asyncio.get_event_loop().time() < deadline:
-            try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            except OSError:
-                await asyncio.sleep(0.15)
-                continue
-            writer.close()
-            await writer.wait_closed()
-            break
-        else:
-            raise TimeoutError("no-tty daemon (auth off) never listened")
-
-        ok, text = await call_tool_daemon_raw(port, ["echo", "no-tty"])
-        check(
-            "daemon/no-tty-auth-off: per-command confirmation fails closed with clear error",
+            "daemon/no-tty: per-command confirmation fails closed with clear error",
             (not ok) and "terminal" in text.lower(),
             text[:200],
         )

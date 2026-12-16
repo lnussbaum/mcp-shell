@@ -32,14 +32,14 @@ regardless of who the client is.
 > When a call appears to hang in OpenCode, it is waiting for you at the
 > daemon's terminal. The tool's description tells the model this too.
 
-## Per-session authorization (default on)
+## No client authentication
 
-Confirming every single command is the WHAT gate. Session authorization adds
-a WHO gate: the **first `tools/call` of each MCP session** triggers one
-terminal prompt — `session <id>, first request <cmd>… Authorize?` Approving
-authorizes that session for the daemon's lifetime; refusing it means every
-command from that session is refused. The authorization is dropped when the
-client disconnects (session DELETE). Disable with `MCP_SHELL_SESSION_AUTH=0`.
+There is no per-session authorization or credential check: the daemon binds
+to `127.0.0.1` only (with DNS-rebinding protection), so reaching the
+endpoint is not a privilege worth gating. The terminal approval is the sole
+gate — a local process can ask for commands, but nothing runs without your
+`y`. This keeps one out-of-band channel instead of a second, weaker in-band
+one.
 
 ## Installation
 
@@ -57,7 +57,7 @@ Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
 ## Quick start
 
 ```sh
-.venv/bin/python test_mcp_shell.py   # 16 checks, ~10s, all must pass
+.venv/bin/python test_mcp_shell.py   # 13 checks, ~15s, all must pass
 ```
 
 ## Daemon usage (the sandbox-evasion setup)
@@ -72,14 +72,13 @@ MCP_SHELL_DEBUG=1 .venv/bin/mcp-shell
 `python -m mcp_shell` and `.venv/bin/python mcp_shell.py` work too. (The
 `daemon` argument is optional — the daemon is the only mode.)
 
-It prints its endpoint and auth setup once:
+It prints its endpoint and setup once:
 
 ```text
 mcp-shell daemon listening on http://127.0.0.1:7801/mcp
-  auth: session auth at this terminal
   confirmation: every command prompts at this terminal
   debug off (MCP_SHELL_DEBUG=1 to enable)
-  Set MCP_SHELL_SESSION_AUTH=0 to disable session auth; MCP_SHELL_PORT for the port.
+  MCP_SHELL_PORT for the port.
 ```
 
 HTTP logging (access lines, session chatter) stays quiet by default so the
@@ -127,10 +126,9 @@ Or by hand in `opencode.jsonc` (global: `~/.config/opencode/opencode.jsonc`);
 }
 ```
 
-Check with `opencode mcp list` (should show `connected` once enabled). When
-the model calls `run_command`: the first call per session prompts
-`Authorize this session?` at the daemon terminal; every call then prompts
-`Approve?` with the exact command. Answer `y` at the terminal to proceed.
+Check with `opencode mcp list` (should show `connected` once enabled). Every
+`run_command` call prompts `Approve?` with the exact command at the daemon
+terminal. Answer `y` to proceed.
 
 ## Tool: `run_command`
 
@@ -150,9 +148,8 @@ Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
 - **Out-of-band by construction.** Prompt and answer live on the terminal,
   not in MCP. A compromised client sees the call but cannot approve it,
   hide the prompt, or answer it.
-- **Session authorization.** Each session must be
-  authorized once at the terminal before any of its commands even reach
-  per-command confirmation. WHO and WHAT are separate gates.
+- **No client authentication.** Reaching the loopback endpoint grants
+  nothing: the terminal prompt is the only gate.
 - **No shell by construction.** Commands are argv arrays; no string
   interpolation, so `;`, `&&`, backticks, and `$()` are literal text.
   Test: `["echo", "a;rm -rf /"]` prints `a;rm -rf /`.
@@ -173,7 +170,7 @@ Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
 - **Loopback + rebinding protection.** The daemon binds to `127.0.0.1`
   only and validates Host/Origin against DNS-rebinding attacks.
 - **Debug logging.** `MCP_SHELL_DEBUG=1` prints each decision (calls
-  received, session prompts and outcomes, approvals, executions) and
+  received, approvals, executions) and
   enables HTTP access logs; by default both stay quiet so prompts are
   readable — enough to diagnose any "nothing happened".
 
@@ -181,7 +178,6 @@ Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_SHELL_SESSION_AUTH` | on | Require one terminal authorization per MCP session. `0` disables it. |
 | `MCP_SHELL_PORT` | `7801` | Daemon HTTP port. |
 | `MCP_SHELL_TIMEOUT` | `120` | Seconds before a command is killed (group SIGKILL). |
 | `MCP_SHELL_OUTPUT_CAP` | `1048576` | Max bytes per stream (stdout / stderr separately) before truncation. |
@@ -190,14 +186,13 @@ Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
 
 ## Tests
 
-`test_mcp_shell.py` (16 checks, ~10s) drives the daemon over real
+`test_mcp_shell.py` (13 checks, ~15s) drives the daemon over real
 streamable-HTTP MCP connections against a real PTY (via `login_tty`, so the
 daemon genuinely owns a controlling terminal):
 
 - usage error for an unknown run mode
-- daemon: session authorize/approve, fresh-session re-authorization,
-  command refusal, session refusal, credential-less HTTP reachability,
-  no-tty fail-closed (session auth on and off), no-shell literal
+- daemon: approval without any session prompt, command refusal,
+  credential-less HTTP reachability, no-tty fail-closed, no-shell literal
   metacharacters, missing executable, bad cwd, cwd, environment inheritance
   + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV` restriction, timeout kill
 
@@ -207,7 +202,7 @@ daemon genuinely owns a controlling terminal):
 
 GitHub Actions (`.github/workflows/ci.yml`) runs that suite plus `ruff check .`
 and `mypy` from the `dev` extra on every push and pull request. CI runners have
-no controlling terminal, which the `daemon/no-tty*` checks require.
+no controlling terminal, which the `daemon/no-tty` check requires.
 
 ## Notes
 

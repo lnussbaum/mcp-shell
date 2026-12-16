@@ -14,23 +14,17 @@ terminal.
   terminal, or any other answer refuses the command. The confirmation never
   passes through the MCP client, so a compromised client cannot approve.
 
-  Each MCP session is additionally authorized ONCE at the terminal, at its
-  first tools/call (MCP_SHELL_SESSION_AUTH=0 disables it).
-
 Commands are argv lists run without a shell: no string interpolation, no
 pipes, no shell syntax, so metacharacters in arguments are literal text.
 
 Security notes:
 
-  - Per-session authorization (default on): a session's FIRST tools/call
-    triggers ONE prompt at the daemon's terminal; approving authorizes that
-    session for the daemon's lifetime (cleaned up when the session ends).
-    Session auth decides WHO may ask; per-command confirmation decides WHAT
-    runs. This terminal gate is the only auth layer: a process that finds
-    the endpoint still cannot run anything without your 'y'.
-  - The server binds to 127.0.0.1 only, with DNS-rebinding protection.
+  - The terminal confirmation is the only gate. There is no client
+    authentication: the endpoint binds to 127.0.0.1 only, with
+    DNS-rebinding protection, and a process that finds it still cannot run
+    anything without your 'y'.
   - Debug logging (MCP_SHELL_DEBUG=1) prints each decision to the terminal:
-    calls received, session prompts, approvals, executions.
+    calls received, approvals, executions.
   - A daemon started by a sandboxed client is just as sandboxed as the
     client: the point is that YOU start it outside the sandbox.
 """
@@ -49,7 +43,7 @@ from typing import Annotated
 
 import anyio
 from anyio import open_process
-from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
@@ -83,11 +77,6 @@ def _env_int(name: str, default: int) -> int:
 EXEC_TIMEOUT_S: float = _env_float("MCP_SHELL_TIMEOUT", 120.0)
 OUTPUT_CAP_BYTES: int = _env_int("MCP_SHELL_OUTPUT_CAP", 1024 * 1024)
 DAEMON_PORT: int = _env_int("MCP_SHELL_PORT", 7801)
-# Per-session authorization at the daemon's terminal: each MCP session must
-# be authorized once with a 'y' before its commands reach per-command
-# confirmation. Default ON; MCP_SHELL_SESSION_AUTH=0 disables it.
-_SESSION_AUTH_ENV: str = os.environ.get("MCP_SHELL_SESSION_AUTH", "").strip().lower()
-SESSION_AUTH: bool = _SESSION_AUTH_ENV not in ("0", "false", "no", "off")
 # Debug logging to stderr (the daemon terminal). Enabled with MCP_SHELL_DEBUG=1.
 DEBUG: bool = (os.environ.get("MCP_SHELL_DEBUG", "0").strip().lower() in ("1", "true", "yes", "on"))
 
@@ -280,63 +269,6 @@ async def _prompt_at_terminal(
         return await asyncio.to_thread(_tty_confirm, header, body, question, approved_note, refused_note)
 
 
-# Sessions the human has authorized at the terminal (daemon lifetime).
-_authorized_sessions: set[str] = set()
-# Sessions currently waiting at an authorization prompt. Prevents the
-# check-then-act race where two concurrent first calls from the same session
-# both prompt — the user's single 'y' would approve one prompt and the other
-# would steal the next keystroke (e.g. the per-command approval's).
-_authorizing_locks: dict[str, asyncio.Lock] = {}
-
-
-def _session_gate_lock(session_id: str) -> asyncio.Lock:
-    """The per-session authorization gate lock (created on first use)."""
-    lock = _authorizing_locks.get(session_id)
-    if lock is None:
-        lock = _authorizing_locks.setdefault(session_id, asyncio.Lock())
-    return lock
-
-
-def _forget_session(session_id: str) -> None:
-    """Drop a session's authorization and gate lock (on session teardown)."""
-    _authorized_sessions.discard(session_id)
-    _authorizing_locks.pop(session_id, None)
-
-
-async def _authorize_session(session_id: str, first_request: str) -> bool:
-    """Ask the human at the terminal to authorize a new MCP session.
-
-    Returns True only on an explicit y. Everything else — including a missing
-    terminal (OSError) — refuses. This is a separate gate from per-command
-    confirmation: it decides WHO may ask; per-command confirmation still
-    decides WHAT runs.
-
-    The caller must hold the session's gate lock while calling, so only ONE
-    authorization prompt per session can ever be pending.
-    """
-    try:
-        answer = await _prompt_at_terminal(
-            header="session authorization requested",
-            body=[
-                ("plain", f"    session:  {session_id[:8]}"),
-                ("code", first_request),
-                ("dim", "Each command still requires separate approval."),
-            ],
-            question="Authorize this session?",
-            approved_note="session authorized",
-            refused_note="session refused",
-        )
-    except OSError as e:
-        _debug(f"session auth prompt failed: {e}")
-        return False
-    if answer not in ("y", "yes"):
-        _debug(f"session {session_id[:8]}… refused at terminal")
-        return False
-    _debug(f"session {session_id[:8]}… authorized at terminal")
-    _authorized_sessions.add(session_id)
-    return True
-
-
 async def _confirm_tty(argv: list[str]) -> list[str]:
     """Prompt the human at the terminal to approve the command. Fail-closed.
 
@@ -516,40 +448,11 @@ async def run_command(
         str | None,
         Field(description="Optional working directory (absolute path). Defaults to the server's cwd.", default=None),
     ],
-    ctx: Context,
 ) -> dict[str, object]:
     _debug(f"run_command called: argv={argv!r} cwd={cwd!r}")
 
     if not argv or not all(isinstance(a, str) and a for a in argv):
         raise ToolError("argv must be a non-empty list of non-empty strings.")
-
-    # Per-session authorization (daemon mode): the session's first tools/call
-    # triggers ONE terminal prompt. Decided here, inside the tool, because the
-    # SDK exposes the request headers via ctx.headers — HTTP middleware never
-    # needs to parse request bodies (which starves the transport and hangs).
-    if SESSION_AUTH:
-        headers = ctx.headers or {}
-        session_id = (headers.get("mcp-session-id") or "").strip() or None
-        if session_id is None:
-            # A transport without session ids (or a stripped header): there is
-            # no per-session identity to authorize. Fail closed.
-            raise ToolError(
-                "Command not run: this connection has no session identity, so it "
-                "cannot be authorized. Connect over the daemon's HTTP transport."
-            )
-        if session_id not in _authorized_sessions:
-            _debug(f"session {session_id[:8]}… not yet authorized; prompting at terminal")
-            # Hold the session's gate across check + prompt: a concurrent
-            # first call from the same session waits here instead of issuing
-            # a duplicate prompt, and re-checks after the lock is released.
-            gate = _session_gate_lock(session_id)
-            async with gate:
-                if session_id in _authorized_sessions:
-                    approved = True
-                else:
-                    approved = await _authorize_session(session_id, _argv_to_string(argv))
-            if not approved:
-                raise ToolError("Command not run: session not authorized at the terminal.")
 
     argv_to_run = await _confirm_tty(argv)
 
@@ -582,7 +485,7 @@ def main() -> None:
     import uvicorn
 
     # Quiet by default so approval prompts stay readable: the SDK and
-    # uvicorn both log HTTP session chatter and tool-failure notices at
+    # uvicorn both log HTTP chatter and tool-failure notices at
     # INFO on the root logger. WARNING keeps real errors (and exception
     # tracebacks) visible. MCP_SHELL_DEBUG=1 restores the chatter.
     if not DEBUG:
@@ -591,22 +494,6 @@ def main() -> None:
     else:
         logging.basicConfig(level=logging.DEBUG)
 
-    # Session teardown middleware: forget a session's authorization when the
-    # client disconnects (DELETE), so the authorized set cannot grow forever.
-    # Header-only — this middleware never reads request bodies (consuming the
-    # body in middleware starves the MCP transport downstream and hangs).
-    # Per-session authorization itself lives in the tool, via the request
-    # headers (see run_command); the terminal is the only auth gate.
-    from starlette.middleware.base import BaseHTTPMiddleware
-
-    class SessionTeardownMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request, call_next):
-            if SESSION_AUTH and request.method == "DELETE":
-                session_id = request.headers.get("mcp-session-id")
-                if session_id:
-                    _forget_session(session_id)
-            return await call_next(request)
-
     app = server.streamable_http_app(
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
@@ -614,7 +501,6 @@ def main() -> None:
             allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
         ),
     )
-    app.add_middleware(SessionTeardownMiddleware)
 
     config = uvicorn.Config(
         app,
@@ -625,14 +511,12 @@ def main() -> None:
         log_level="debug" if DEBUG else "error",
     )
     uvicorn_server = uvicorn.Server(config)
-    auth_desc = "session auth at this terminal" if SESSION_AUTH else "SESSION AUTH DISABLED"
     debug_desc = "debug ON" if DEBUG else "debug off (MCP_SHELL_DEBUG=1 to enable)"
     print(
         f"mcp-shell daemon listening on http://127.0.0.1:{DAEMON_PORT}/mcp\n"
-        f"  auth: {auth_desc}\n"
         f"  confirmation: every command prompts at this terminal\n"
         f"  {debug_desc}\n"
-        f"  Set MCP_SHELL_SESSION_AUTH=0 to disable session auth; MCP_SHELL_PORT for the port.",
+        f"  MCP_SHELL_PORT for the port.",
         file=sys.stderr,
     )
     uvicorn_server.run()
