@@ -13,6 +13,39 @@ touch.
 > as a *remote* MCP server. Commands execute with the daemon's authority,
 > and every confirmation appears on the terminal you launched it from.
 
+## Why an MCP server instead of the harness's permission prompts?
+
+Harnesses such as OpenCode already have native permission systems: you can
+choose which commands need confirmation, or turn confirmation off (YOLO mode)
+entirely. The general trajectory of agent harnesses has been per-command
+human validation, then YOLO mode because validating everything is tedious,
+then confining the **whole** harness in a sandbox and trusting the
+confinement instead of validating individual commands — Docker Sandboxes
+(sbx), bubblewrap, FireJail, and others; see
+[the sandbox chapter of *Hands-on Harness*](https://ai-for-dev.github.io/hands-on-harness/act2-sandbox.html).
+
+mcp-shell is not an alternative to that model; it is the escape hatch for
+what confinement deliberately takes away: the user's real data and
+credentials. A sandbox has no sensitive data and no credentials, so a
+confined agent cannot, for example, SSH to a production machine with the
+user's key. Start this daemon outside the sandbox and the agent can ask for
+commands that run with the **user's real permissions and environment**,
+while everything the harness does *inside* the sandbox keeps its normal,
+unvalidated YOLO mode. Without confinement, asking a model to diagnose
+"this server seems slow" on your real machine works too — but you get Russian
+roulette on every command. Confinement plus this single gated channel keeps
+the wow of watching the model investigate a real system without the roulette.
+
+In practice this replaces a copy/paste loop: the agent proposes a command, you
+copy it into a shell on the host, then copy the output back into the agent.
+mcp-shell automates that loop; the human decision at the terminal stays.
+
+Native in-client permission rules are not the gate here: the client — or a
+prompt injection inside it — controls those rules, so they cannot be the
+enforcement boundary for commands that run outside its sandbox with your
+authority. That is why confirmation is a prompt on the daemon's controlling
+terminal, as described below.
+
 ## Confirmation: one mode, the terminal
 
 Every `run_command` call prompts on the server's controlling terminal
@@ -80,6 +113,33 @@ release prompt gets anything other than `y` — `n`, Enter, EOF, a missing
 terminal — a tool error is raised and no output is transmitted. Control
 characters in the output are shown as literal escapes, so output cannot
 repaint the prompt.
+
+## What "validation" means (and what it doesn't)
+
+mcp-shell does not decide whether a command is *acceptable*. There is no
+command allowlist, no deny list, no in-client permission rules, and no
+automated acceptability check. The prompt shows the exact argv — shell-quoted, wrapped
+but never truncated, control characters shown as escapes — and the only
+trigger is your keystroke: `y`, `v`, or a refusal. `v` also lets you inspect
+the exact output before it goes back to the agent.
+
+The hard case is the one the tool cannot answer for you: the agent proposes a
+clever command slightly beyond what you usually know how to do, to unblock a
+problem. Approving it is a human judgment and remains a human
+responsibility, exactly as it would be if you copy/pasted that command into a
+shell yourself. mcp-shell removes the copy/paste friction, not the judgment.
+It does make the decision explicit and auditable: the full command is on
+screen before anything runs, nothing runs without an explicit `y` or `v`, and
+`v` shows the exact result before it is released to the agent. The easy case —
+a command that grossly doesn't do what you wanted, often from a badly
+formulated prompt — is just a cheap refusal: `n` gives the agent an error and
+you iterate.
+
+What the terminal gate does protect against is a client that hides, fakes,
+forges, or auto-answers the confirmation (see Security model below). It does
+not tell you whether a command is wise. This is experimental software for a
+workflow you would otherwise do by hand; running host commands with your real
+credentials is inherently risky.
 
 ## Installation
 
@@ -215,6 +275,9 @@ is transmitted.
   Test: `["echo", "a;rm -rf /"]` prints `a;rm -rf /`.
 - **No executable deny list.** Every command is judged solely at the
   terminal, so the prompt is the full picture of what will run.
+- **Human judgment, not automated acceptability.** No allow/deny list and no
+  in-client rule decides what is acceptable to run; the prompt shows the full
+  argv and the human answers. See "What 'validation' means" above.
 - **Timeout with process-group kill.** Over-timeout commands are SIGKILLed
   as a group (`start_new_session=True`), so children cannot outlive the
   call. `exit_code` is `-9`, `timed_out` is `true`.
@@ -227,6 +290,10 @@ is transmitted.
   so it never leaks into commands. Set
   `MCP_SHELL_ENV=NAME,NAME,...` to restrict commands to an allowlist
   instead.
+- **Escape hatch, not a sandbox replacement.** Only calls through this tool
+  leave the agent's confinement; everything else keeps the harness's normal
+  mode inside it. The daemon runs with the user's real permissions,
+  environment, and credentials.
 - **Loopback + rebinding protection.** The daemon binds to `127.0.0.1`
   only and validates Host/Origin against DNS-rebinding attacks.
 - **Debug logging.** `MCP_SHELL_DEBUG=1` prints each decision (calls
