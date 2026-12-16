@@ -334,8 +334,9 @@ reason in the tool error.
 ## Tests
 
 `test_mcp_shell.py` (23 checks, ~20s) drives the daemon over real
-streamable-HTTP MCP connections against a real PTY (via `login_tty`, so the
-daemon genuinely owns a controlling terminal):
+streamable-HTTP MCP connections; daemon checks run it on a real PTY (via
+`login_tty`, so the daemon genuinely owns a controlling terminal), except the
+`daemon/no-tty` fail-closed check:
 
 - usage error for an unknown run mode
 - daemon: approval without any session prompt, command refusal with optional
@@ -352,8 +353,8 @@ daemon genuinely owns a controlling terminal):
 ```
 
 GitHub Actions (`.github/workflows/ci.yml`) runs that suite plus `ruff check .`
-and `mypy` from the `dev` extra on every push and pull request. CI runners have
-no controlling terminal, which the `daemon/no-tty` check requires.
+and `mypy` from the `dev` extra on pushes to `main` and pull requests. CI
+runners have no controlling terminal, which the `daemon/no-tty` check requires.
 
 ## Notes
 
