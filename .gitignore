@@ -9,6 +9,8 @@ dist/
 .mypy_cache/
 .pybuild/
 debian/.debhelper/
+debian/*.debhelper
+debian/*.debhelper.log
 debian/debhelper-build-stamp
 debian/files
 debian/*.substvars
