@@ -237,6 +237,12 @@ def _tty_confirm(
     # and writes on the same fd, so one O_RDWR fd is all we need.
     tty_fd = os.open("/dev/tty", os.O_RDWR)
     try:
+        # Drop type-ahead: keystrokes entered while no prompt was active stay
+        # in the tty input queue and would otherwise answer this prompt
+        # before the human has read it. An error here refuses (fail-closed).
+        import termios
+
+        termios.tcflush(tty_fd, termios.TCIFLUSH)
         width = _term_width(tty_fd)
         sep = _styled(tty_fd, _DIM, "─" * min(width, 72))
         head = _styled(tty_fd, f"{_BOLD};{_YELLOW}", f"⚠ mcp-shell — {header}")

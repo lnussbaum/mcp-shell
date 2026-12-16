@@ -6,7 +6,8 @@ terminal, like a human launch) and drives it over real streamable-HTTP MCP
 connections:
 
   per-command approval, command refusal, prompt fidelity against control
-  characters, credential-less HTTP reachability, no-tty fail-closed,
+  characters, flushed type-ahead, credential-less HTTP reachability, no-tty
+  fail-closed,
   no-shell literal metacharacters, missing executable, bad cwd, cwd,
   environment inheritance and stripping, MCP_SHELL_ENV restriction, timeout
   kill, usage error on an unknown run mode.
@@ -356,6 +357,20 @@ async def main() -> None:
             and b"\\x0a" in prompt
             and b"fake\nApprove?" not in prompt,
             repr(prompt[:200]),
+        )
+
+        # A stray 'y' typed while no prompt is active must be flushed when
+        # the next prompt opens, not consumed as that prompt's answer.
+        pos = daemon.buffer_len()
+        daemon.feed_answer("y")
+        ok, text = await daemon_call_tool(
+            daemon, ["echo", "type-ahead"], answer="n", label="type-ahead"
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/type-ahead: pending keystrokes flushed, not reused as approval",
+            (not ok) and "did not approve" in text.lower() and b"refused" in prompt,
+            text[:200],
         )
     finally:
         await daemon.stop()

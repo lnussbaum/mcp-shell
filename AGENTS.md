@@ -37,7 +37,9 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
 - PTY harness invariant: one reader thread buffers all PTY output and
   `wait_for(marker, start=pos)` scans that buffer by offset. Never read the
   PTY fd in waiters — concurrent fd reads steal prompt bytes (this bug
-  already happened once). Feed answers only after the prompt appeared.
+  already happened once). Feed answers only after the prompt appeared: the
+  daemon flushes pending terminal input when a prompt opens, so earlier
+  keystrokes are discarded.
 - `daemon_call_tool(...)` opens a NEW MCP session per call and waits for the
   single command prompt. Use its `answer=` parameter; don't hand-roll the
   sequence. `_wait_prompt_or_task(...)` is the shared prompt/task race it
@@ -66,6 +68,8 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
 - Client-controlled text shown on `/dev/tty` goes through `_visible` (in
   `_argv_to_string` and again at `_tty_confirm`'s body boundary). Raw control
   bytes could erase, overwrite, or fake prompt lines.
+- `_tty_confirm` flushes pending input (`termios.tcflush(TCIFLUSH)`) before
+  writing a prompt, so type-ahead cannot approve an unseen command.
 
 ## Conventions
 
