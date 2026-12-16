@@ -16,9 +16,9 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   — the suite is a standalone async script.
 - Lint and types (from the `dev` extra, also run in CI): `.venv/bin/ruff check .`
   and `.venv/bin/mypy` (configured in `pyproject.toml`).
-- CI: `.github/workflows/ci.yml` runs the suite, ruff, and mypy on pushes and
-  pull requests. Its runner has no controlling terminal, as the no-tty checks
-  require.
+- CI: `.github/workflows/ci.yml` runs the suite, ruff, and mypy on pushes to
+  `main` and pull requests. Its runner has no controlling terminal, as the
+  no-tty check requires.
 - Debian package: `dpkg-buildpackage -us -uc` builds a native `3.0` package
   (`../mcp-shell_*.deb`). dh-virtualenv bundles `mcp` and its dependencies
   from `debian/requirements.txt` into `/usr/lib/mcp-shell`;
@@ -28,10 +28,10 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
 
 ## Test-suite quirks (read before touching tests)
 
-- The suite is end-to-end: every check spawns the real daemon over a PTY
-  (`os.login_tty`) and drives it over real streamable-HTTP MCP. No mocks,
-  no unit tests.
-- The `daemon/no-tty*` checks require the test runner to have **no
+- The suite is end-to-end: checks spawn the real process (usually the daemon
+  on a PTY via `os.login_tty`) and drive the daemon over real
+  streamable-HTTP MCP. No mocks, no unit tests.
+- The `daemon/no-tty` check requires the test runner to have **no
   controlling terminal**. Agent shells (pipes) work; from an interactive
   terminal the spawned daemon inherits that TTY, its prompt blocks, and the
   suite hangs at `daemon/no-tty`. If it hangs there, run it from a non-TTY
