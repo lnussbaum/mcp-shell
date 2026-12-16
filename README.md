@@ -159,6 +159,13 @@ python3 -m venv .venv
 
 Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
 
+On Debian, build and install the native `3.0` package with:
+
+```sh
+dpkg-buildpackage -us -uc
+sudo apt install ../mcp-shell_*.deb
+```
+
 ## Quick start
 
 ```sh

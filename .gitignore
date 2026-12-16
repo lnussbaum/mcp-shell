@@ -7,3 +7,10 @@ build/
 dist/
 .ruff_cache/
 .mypy_cache/
+.pybuild/
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/mcp-shell/
+debian/tmp/

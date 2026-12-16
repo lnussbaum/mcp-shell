@@ -1,0 +1,5 @@
+mcp-shell (0.2.0) unstable; urgency=medium
+
+  * Initial Debian packaging.
+
+ -- Lucas Nussbaum <lucas.nussbaum@inria.fr>  Wed, 16 Dec 2026 19:39:14 +0000

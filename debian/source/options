@@ -1,0 +1,9 @@
+tar-ignore = .venv
+tar-ignore = venv
+tar-ignore = __pycache__
+tar-ignore = *.egg-info
+tar-ignore = .ruff_cache
+tar-ignore = .mypy_cache
+tar-ignore = build
+tar-ignore = dist
+tar-ignore = .pybuild

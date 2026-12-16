@@ -1,0 +1,28 @@
+Source: mcp-shell
+Section: utils
+Priority: optional
+Maintainer: Lucas Nussbaum <lucas.nussbaum@inria.fr>
+Build-Depends: debhelper-compat (= 13),
+               dh-sequence-python3,
+               python3-all,
+               python3-setuptools
+Standards-Version: 4.7.0
+Homepage: https://github.com/lnussbaum/mcp-shell
+Rules-Requires-Root: no
+
+Package: mcp-shell
+Architecture: all
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         python3-anyio,
+         python3-pydantic,
+         python3-starlette,
+         python3-uvicorn
+Description: terminal-confirmed command runner for sandboxed MCP clients
+ mcp-shell is a streamable-HTTP MCP server daemon that runs commands without
+ a shell in the user's environment, outside any sandbox, and requires explicit
+ confirmation for every command at the daemon's controlling terminal.
+ .
+ Each invocation shows the exact argv at /dev/tty and requires y to approve,
+ v to approve and review the output before it is returned, or n (optionally
+ with a reason) to refuse.
