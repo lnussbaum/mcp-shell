@@ -67,7 +67,7 @@ trustworthy as the client itself. The terminal is out-of-band: it works
 regardless of who the client is.
 
 > When a call appears to hang in OpenCode, it is waiting for you at the
-> daemon's terminal. The tool's description tells the model this too.
+> daemon's terminal. The server instructions tell the model this too.
 
 ## No client authentication
 
@@ -103,6 +103,8 @@ exit 0
 
   stderr:
     │ (empty)
+
+y releases the output; n optionally followed by a reason withholds it.
 
 Release this output to the client? [y/N]
 ```
@@ -278,11 +280,10 @@ reason in the tool error.
 - **Out-of-band by construction.** Prompt and answer live on the terminal,
   not in MCP. A compromised client sees the call but cannot approve it,
   hide the prompt, or answer it.
-- **Prompt fidelity.** Control characters in `argv` (and HTTP headers), and
-  in validated output, are rendered as literal escapes, and the terminal's
-  pending input is flushed before each prompt is shown. A client cannot erase,
-  overwrite, or fake prompt lines, and type-ahead cannot answer a prompt you
-  have not read.
+- **Prompt fidelity.** Control characters in `argv` and in validated output
+  are rendered as literal escapes, and the terminal's pending input is flushed
+  before each prompt is shown. A client cannot erase, overwrite, or fake
+  prompt lines, and type-ahead cannot answer a prompt you have not read.
 - **Terminal-chosen output validation.** Answering `v` at the approval prompt
   shows the exact capped output at the terminal and requires a second explicit
   `y` before anything is returned to the client; anything else raises a tool
