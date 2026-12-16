@@ -8,10 +8,10 @@ connections:
   per-command approval, command refusal, prompt fidelity against control
   characters, flushed type-ahead, terminal-chosen output validation (release,
   refusal, control-character fidelity, capped output, `y` skips review),
-  credential-less HTTP reachability, no-tty fail-closed, no-shell literal
-  metacharacters, missing executable, bad cwd, cwd, environment inheritance
-  and stripping, MCP_SHELL_ENV restriction, timeout kill, usage error on an
-  unknown run mode.
+  credential-less HTTP reachability, Ctrl+C shutdown with a pending prompt,
+  no-tty fail-closed, no-shell literal metacharacters, missing executable,
+  bad cwd, cwd, environment inheritance and stripping, MCP_SHELL_ENV
+  restriction, timeout kill, usage error on an unknown run mode.
 
 Run:  .venv/bin/python test_mcp_shell.py
 """
@@ -237,7 +237,7 @@ async def daemon_call_tool(
     marker when the displayed command itself contains "Approve?" (the
     prompt-fidelity check). Answer `v` at the command prompt to choose output
     validation; output_answer then feeds the release prompt. answer=None
-    leaves the command prompt pending.
+    leaves the command prompt pending (the ctrl-c check).
     """
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -273,6 +273,9 @@ async def daemon_call_tool(
         return False, f"{label}: command prompt never appeared"
     if answer is None:
         task.cancel()
+        # Let the client's HTTP/SSE cleanup finish before the caller acts on
+        # the still-pending prompt (the ctrl-c check sends SIGINT next).
+        await asyncio.gather(task, return_exceptions=True)
         return False, f"{label}: command prompt left pending"
     daemon.feed_answer(answer)
     if output_answer is not None:
@@ -476,6 +479,29 @@ async def main() -> None:
             and b"output capped at 64 bytes per stream" in prompt
             and b"stdout truncated at 64 bytes" in prompt,
             text[:200],
+        )
+    finally:
+        await daemon.stop()
+
+    # --- daemon: Ctrl+C exits even while a prompt is waiting ------------------
+    port = _free_port()
+    daemon = Daemon(port)
+    await daemon_start_and_wait(daemon)
+    try:
+        pos = daemon.buffer_len()
+        await daemon_call_tool(daemon, ["echo", "pending"], answer=None, label="ctrl-c")
+        await asyncio.to_thread(daemon.wait_for, "Approve?", PROMPT_TIMEOUT, pos)
+        os.write(daemon.master, b"\x03")  # Ctrl+C at the daemon's terminal
+        assert daemon.proc is not None
+        try:
+            await asyncio.wait_for(daemon.proc.wait(), timeout=PROMPT_TIMEOUT)
+            exited = True
+        except asyncio.TimeoutError:
+            exited = False
+        check(
+            "daemon/ctrl-c: pending terminal prompt does not block shutdown",
+            exited,
+            "daemon still running" if not exited else "",
         )
     finally:
         await daemon.stop()

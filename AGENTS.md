@@ -42,8 +42,9 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   keystrokes are discarded.
 - `daemon_call_tool(...)` opens a NEW MCP session per call and waits for the
   single command prompt. Use its `answer=` parameter; don't hand-roll the
-  sequence. `_wait_prompt_or_task(...)` is the shared prompt/task race it
-  uses.
+  sequence. With `answer=None` it cancels and awaits the client task, leaving
+  the daemon prompt pending (used by `daemon/ctrl-c`).
+  `_wait_prompt_or_task(...)` is the shared prompt/task race.
 - `command_prompt_marker=` overrides the command-prompt wait marker: a
   displayed command containing `Approve?` would otherwise satisfy the
   marker before the real prompt appears. `output_prompt_marker=` does the
@@ -64,8 +65,10 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
 - HTTP middleware must NEVER read request bodies — the transport downstream
   starves and the POST hangs forever (symptom: "request received, nothing
   happens").
-- Terminal prompts must run off the event loop (`asyncio.to_thread`) and be
-  serialized (`_prompt_lock`), or a blocked `os.read` freezes the server.
+- Terminal prompts run in a dedicated daemon thread bridged to the loop by
+  `_resolve_prompt` (NOT `asyncio.to_thread`), serialized by `_prompt_lock`.
+  A blocked `os.read` must not freeze the event loop, and with `to_thread`
+  asyncio's executor shutdown waits minutes for that thread on Ctrl+C.
 
 ## Terminal prompt invariants
 

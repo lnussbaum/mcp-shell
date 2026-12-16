@@ -38,6 +38,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Annotated
 
@@ -290,6 +291,16 @@ def _tty_confirm(
 _prompt_lock = asyncio.Lock()
 
 
+def _resolve_prompt(future: asyncio.Future[str], value: str, exc: BaseException | None) -> None:
+    """Hand a prompt thread's outcome back to the event loop."""
+    if future.done() or future.get_loop().is_closed():
+        return
+    if exc is not None:
+        future.set_exception(exc)
+    else:
+        future.set_result(value)
+
+
 async def _prompt_at_terminal(
     header: str,
     body: list[tuple[str, str]],
@@ -299,11 +310,33 @@ async def _prompt_at_terminal(
     hint: str = "[y/N]",
     alt_approved: dict[str, str] | None = None,
 ) -> str:
-    """Ask a question at the terminal without blocking the event loop."""
+    """Ask a question at the terminal without blocking the event loop.
+
+    The prompt runs in a dedicated daemon thread, NOT the loop's default
+    executor: a canonical-mode os.read on /dev/tty stays blocked after SIGINT
+    (uvicorn handles it gracefully instead of raising), and asyncio's executor
+    shutdown would otherwise wait minutes for that thread during exit.
+    """
     async with _prompt_lock:
-        return await asyncio.to_thread(
-            _tty_confirm, header, body, question, approved_note, refused_note, hint, alt_approved
-        )
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+
+        def report(value: str, exc: BaseException | None) -> None:
+            try:
+                loop.call_soon_threadsafe(_resolve_prompt, future, value, exc)
+            except RuntimeError:
+                pass  # loop already closed during shutdown
+
+        def run_prompt() -> None:
+            try:
+                answer = _tty_confirm(header, body, question, approved_note, refused_note, hint, alt_approved)
+            except Exception as e:  # the awaiting coroutine needs this failure
+                report("", e)
+            else:
+                report(answer, None)
+
+        threading.Thread(target=run_prompt, name="mcp-shell-prompt", daemon=True).start()
+        return await future
 
 
 async def _validate_output_at_terminal(result: dict[str, object]) -> None:

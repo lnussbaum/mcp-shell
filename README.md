@@ -97,7 +97,7 @@ Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
 ## Quick start
 
 ```sh
-.venv/bin/python test_mcp_shell.py   # 20 checks, ~20s, all must pass
+.venv/bin/python test_mcp_shell.py   # 21 checks, ~20s, all must pass
 ```
 
 ## Daemon usage (the sandbox-evasion setup)
@@ -110,7 +110,8 @@ MCP_SHELL_DEBUG=1 .venv/bin/mcp-shell
 ```
 
 `python -m mcp_shell` and `.venv/bin/python mcp_shell.py` work too. (The
-`daemon` argument is optional — the daemon is the only mode.)
+`daemon` argument is optional — the daemon is the only mode.) Press Ctrl+C to
+stop it; a prompt waiting for an answer does not block shutdown.
 
 It prints its endpoint and setup once:
 
@@ -245,7 +246,7 @@ is transmitted.
 
 ## Tests
 
-`test_mcp_shell.py` (20 checks, ~20s) drives the daemon over real
+`test_mcp_shell.py` (21 checks, ~20s) drives the daemon over real
 streamable-HTTP MCP connections against a real PTY (via `login_tty`, so the
 daemon genuinely owns a controlling terminal):
 
@@ -253,10 +254,10 @@ daemon genuinely owns a controlling terminal):
 - daemon: approval without any session prompt, command refusal, prompt
   fidelity against control characters, flushed type-ahead, approval choices
   (`y` vs `v`), output validation (release, refusal, output fidelity, capped
-  output), credential-less HTTP reachability, no-tty fail-closed, no-shell
-  literal metacharacters, missing executable, bad cwd, cwd, environment
-  inheritance + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV` restriction,
-  timeout kill
+  output), credential-less HTTP reachability, Ctrl+C shutdown with a pending
+  prompt, no-tty fail-closed, no-shell literal metacharacters, missing
+  executable, bad cwd, cwd, environment inheritance + `MCP_SHELL_*`
+  stripping, `MCP_SHELL_ENV` restriction, timeout kill
 
 ```sh
 .venv/bin/python test_mcp_shell.py
