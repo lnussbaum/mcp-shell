@@ -85,8 +85,8 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
 - `_tty_confirm` returns `_TerminalReply(answer, reason)`. A refusal may carry
   an optional reason after `n`/`no` (or as the whole refusal text); `_visible`
   escapes it before the terminal note and the tool error, and both command and
-  output refusals include it. Without a reason, preserve the existing
-  "did not approve" error wording.
+  output refusals include it. Without a reason, the error uses the
+  "did not approve at the terminal" wording.
 - `_validate_output_at_terminal` shows the exact capped result and splits
   output only on `\n`, so `_visible` escapes every other control character
   instead of letting output create prompt lines.
