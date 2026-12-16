@@ -74,6 +74,10 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   `_resolve_prompt` (NOT `asyncio.to_thread`), serialized by `_prompt_lock`.
   A blocked `os.read` must not freeze the event loop, and with `to_thread`
   asyncio's executor shutdown waits minutes for that thread on Ctrl+C.
+- `MCP_SHELL_SERIALIZE=1` makes `run_command` hold `_command_lock` from
+  approval through execution and output review, so the next call does not
+  prompt until the current one finishes. `_prompt_lock` remains the inner
+  prompt-only lock (never reuse it for the whole call).
 
 ## Terminal prompt invariants
 

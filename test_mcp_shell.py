@@ -11,8 +11,8 @@ connections:
   fidelity, capped output, `y` skips review), credential-less HTTP
   reachability, Ctrl+C shutdown with a pending prompt, no-tty fail-closed,
   no-shell literal metacharacters, missing executable, bad cwd, cwd,
-  environment inheritance and stripping, MCP_SHELL_ENV restriction, timeout
-  kill, usage error on an unknown run mode.
+  environment inheritance and stripping, MCP_SHELL_ENV restriction, serialized
+  execution, timeout kill, usage error on an unknown run mode.
 
 Run:  .venv/bin/python test_mcp_shell.py
 """
@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -672,6 +674,40 @@ async def main() -> None:
         finally:
             await daemon2.stop()
     finally:
+        await daemon.stop()
+
+    # --- daemon: optional serialization waits for the current command -------
+    port = _free_port()
+    daemon = Daemon(port, env_extra={"MCP_SHELL_SERIALIZE": "1"})
+    await daemon_start_and_wait(daemon)
+    serialize_marker = Path(tempfile.gettempdir()) / f"mcp-shell-serialize-{os.getpid()}-{_free_port()}"
+    try:
+        first_task = asyncio.create_task(
+            daemon_call_tool(
+                daemon,
+                ["bash", "-c", f"touch {shlex.quote(str(serialize_marker))} && sleep 1.5"],
+                label="serialize-first",
+            )
+        )
+        deadline = time.monotonic() + PROMPT_TIMEOUT
+        while not serialize_marker.exists() and time.monotonic() < deadline and not first_task.done():
+            await asyncio.sleep(0.05)
+        started = serialize_marker.exists()
+        second_pos = daemon.buffer_len()
+        second_task = asyncio.create_task(
+            daemon_call_tool(daemon, ["echo", "serialized-second"], label="serialize-second")
+        )
+        await asyncio.sleep(0.5)
+        blocked = b"Approve?" not in daemon._buf[second_pos:]
+        first_ok, first_text = await first_task
+        second_ok, second_text = await second_task
+        check(
+            "daemon/serialize: next prompt waits until current command finishes",
+            started and blocked and first_ok and second_ok and "serialized-second" in second_text,
+            f"started={started} blocked={blocked} first={first_text[:80]} second={second_text[:80]}",
+        )
+    finally:
+        serialize_marker.unlink(missing_ok=True)
         await daemon.stop()
 
     # --- daemon: timeout kill with a short MCP_SHELL_TIMEOUT ----------------

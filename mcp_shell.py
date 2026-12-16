@@ -32,6 +32,7 @@ Security notes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import shlex
@@ -75,11 +76,21 @@ def _env_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 EXEC_TIMEOUT_S: float = _env_float("MCP_SHELL_TIMEOUT", 120.0)
 OUTPUT_CAP_BYTES: int = _env_int("MCP_SHELL_OUTPUT_CAP", 1024 * 1024)
 DAEMON_PORT: int = _env_int("MCP_SHELL_PORT", 7801)
 # Debug logging to stderr (the daemon terminal). Enabled with MCP_SHELL_DEBUG=1.
-DEBUG: bool = (os.environ.get("MCP_SHELL_DEBUG", "0").strip().lower() in ("1", "true", "yes", "on"))
+DEBUG: bool = _env_bool("MCP_SHELL_DEBUG", False)
+# Serialize whole calls: when enabled, the next call's terminal prompt waits
+# until the current command (and output review, if any) has finished.
+SERIALIZE: bool = _env_bool("MCP_SHELL_SERIALIZE", False)
 
 
 def _debug(msg: str) -> None:
@@ -326,6 +337,10 @@ def _tty_confirm(
 # loop: two concurrent calls must not interleave prompts on one terminal,
 # and a blocked os.read must not freeze the whole server.
 _prompt_lock = asyncio.Lock()
+
+# Held across approval, execution, and output review when SERIALIZE is set,
+# so the next command does not prompt until the current one has finished.
+_command_lock = asyncio.Lock()
 
 
 def _resolve_prompt(
@@ -621,19 +636,22 @@ async def run_command(
     if not argv or not all(isinstance(a, str) and a for a in argv):
         raise ToolError("argv must be a non-empty list of non-empty strings.")
 
-    argv_to_run, validate_output = await _confirm_tty(argv)
+    async with contextlib.AsyncExitStack() as stack:
+        if SERIALIZE:
+            await stack.enter_async_context(_command_lock)
+        argv_to_run, validate_output = await _confirm_tty(argv)
 
-    _debug(f"executing: {_argv_to_string(argv_to_run)}")
-    result = await _run(argv_to_run, cwd)
-    _debug(f"execution finished: exit_code={result['exit_code']} timed_out={result['timed_out']}")
-    if result["timed_out"]:
-        note = f"↳ finished: exit {result['exit_code']} (timed out after {EXEC_TIMEOUT_S:g}s)"
-    else:
-        note = f"↳ finished: exit {result['exit_code']}"
-    _tty_note(str(note))
-    if validate_output:
-        await _validate_output_at_terminal(result)
-    return result
+        _debug(f"executing: {_argv_to_string(argv_to_run)}")
+        result = await _run(argv_to_run, cwd)
+        _debug(f"execution finished: exit_code={result['exit_code']} timed_out={result['timed_out']}")
+        if result["timed_out"]:
+            note = f"↳ finished: exit {result['exit_code']} (timed out after {EXEC_TIMEOUT_S:g}s)"
+        else:
+            note = f"↳ finished: exit {result['exit_code']}"
+        _tty_note(str(note))
+        if validate_output:
+            await _validate_output_at_terminal(result)
+        return result
 
 
 # ---------------------------------------------------------------------------

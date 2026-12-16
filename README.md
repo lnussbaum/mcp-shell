@@ -329,11 +329,12 @@ reason in the tool error.
 | `MCP_SHELL_TIMEOUT` | `120` | Seconds before a command is killed (group SIGKILL). |
 | `MCP_SHELL_OUTPUT_CAP` | `1048576` | Max bytes per stream (stdout / stderr separately) before truncation. |
 | `MCP_SHELL_ENV` | unset (full inheritance) | Comma-separated env var names: restrict commands to this allowlist. Unset = inherit your full environment (with `MCP_SHELL_*` stripped). |
+| `MCP_SHELL_SERIALIZE` | `0` | `1` serializes calls: the next command's terminal prompt waits until the current command (and output review, if any) finishes. |
 | `MCP_SHELL_DEBUG` | `0` | `1` enables per-decision debug lines **and** HTTP logs; default keeps the terminal quiet for prompts. |
 
 ## Tests
 
-`test_mcp_shell.py` (23 checks, ~20s) drives the daemon over real
+`test_mcp_shell.py` (24 checks, ~20s) drives the daemon over real
 streamable-HTTP MCP connections; daemon checks run it on a real PTY (via
 `login_tty`, so the daemon genuinely owns a controlling terminal), except the
 `daemon/no-tty` fail-closed check:
@@ -346,7 +347,7 @@ streamable-HTTP MCP connections; daemon checks run it on a real PTY (via
   reachability, Ctrl+C shutdown with a pending prompt, no-tty fail-closed,
   no-shell literal metacharacters, missing executable, bad cwd, cwd,
   environment inheritance + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV`
-  restriction, timeout kill
+  restriction, serialized execution, timeout kill
 
 ```sh
 .venv/bin/python test_mcp_shell.py
