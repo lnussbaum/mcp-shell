@@ -9,7 +9,8 @@ connections:
   fidelity against control characters, flushed type-ahead, terminal-chosen
   output validation (release, refusal with optional reason, control-character
   fidelity, capped output, `y` skips review), credential-less HTTP
-  reachability, Ctrl+C shutdown with a pending prompt, no-tty fail-closed,
+  reachability, Ctrl+C shutdown with a live call (pending prompt or running
+  command), no-tty fail-closed,
   no-shell literal metacharacters, missing executable, bad cwd, cwd,
   environment inheritance and stripping, MCP_SHELL_ENV restriction, serialized
   execution, timeout kill, usage error on an unknown run mode.
@@ -220,6 +221,33 @@ async def _wait_prompt_or_task(daemon: Daemon, task: asyncio.Task, marker: str, 
     return "prompt" if prompt_wait.result() else "none"
 
 
+async def daemon_tool_call(
+    port: int,
+    argv: list[str],
+    *,
+    cwd: str | None = None,
+) -> tuple[bool, str]:
+    """One run_command call over HTTP, returning (ok, text)."""
+    import httpx2 as httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    url = f"http://127.0.0.1:{port}/mcp"
+    http_client = httpx.AsyncClient(timeout=TOOL_TIMEOUT)
+    async with streamable_http_client(url, http_client=http_client) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool(
+                "run_command",
+                {"argv": argv, **({"cwd": cwd} if cwd else {})},
+                read_timeout_seconds=TOOL_TIMEOUT,
+            )
+            text = "\n".join(
+                c.model_dump().get("text", "") for c in result.content if c.model_dump().get("type") == "text"
+            )
+            return not result.is_error, text
+
+
 async def daemon_call_tool(
     daemon: Daemon,
     argv: list[str],
@@ -242,29 +270,7 @@ async def daemon_call_tool(
     validation; output_answer then feeds the release prompt. answer=None
     leaves the command prompt pending (the ctrl-c check).
     """
-    from mcp import ClientSession
-    from mcp.client.streamable_http import streamable_http_client
-
-    url = f"http://127.0.0.1:{daemon.port}/mcp"
-
-    async def call() -> tuple[bool, str]:
-        import httpx2 as httpx
-
-        http_client = httpx.AsyncClient(timeout=TOOL_TIMEOUT)
-        async with streamable_http_client(url, http_client=http_client) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                result = await session.call_tool(
-                    "run_command",
-                    {"argv": argv, **({"cwd": cwd} if cwd else {})},
-                    read_timeout_seconds=TOOL_TIMEOUT,
-                )
-                text = "\n".join(
-                    c.model_dump().get("text", "") for c in result.content if c.model_dump().get("type") == "text"
-                )
-                return not result.is_error, text
-
-    task = asyncio.create_task(call())
+    task = asyncio.create_task(daemon_tool_call(daemon.port, argv, cwd=cwd))
     pos = daemon.buffer_len()
 
     outcome = await _wait_prompt_or_task(daemon, task, command_prompt_marker, pos)
@@ -523,26 +529,86 @@ async def main() -> None:
     finally:
         await daemon.stop()
 
-    # --- daemon: Ctrl+C exits even while a prompt is waiting ------------------
+    # --- daemon: Ctrl+C exits with a live client and pending prompt ----------
     port = _free_port()
     daemon = Daemon(port)
     await daemon_start_and_wait(daemon)
     try:
         pos = daemon.buffer_len()
-        await daemon_call_tool(daemon, ["echo", "pending"], answer=None, label="ctrl-c")
-        await asyncio.to_thread(daemon.wait_for, "Approve?", PROMPT_TIMEOUT, pos)
-        os.write(daemon.master, b"\x03")  # Ctrl+C at the daemon's terminal
-        assert daemon.proc is not None
+        task = asyncio.create_task(daemon_tool_call(daemon.port, ["echo", "pending"]))
         try:
-            await asyncio.wait_for(daemon.proc.wait(), timeout=PROMPT_TIMEOUT)
-            exited = True
-        except asyncio.TimeoutError:
-            exited = False
-        check(
-            "daemon/ctrl-c: pending terminal prompt does not block shutdown",
-            exited,
-            "daemon still running" if not exited else "",
-        )
+            await asyncio.to_thread(daemon.wait_for, "Approve?", PROMPT_TIMEOUT, pos)
+            os.write(daemon.master, b"\x03")  # Ctrl+C at the daemon's terminal
+            assert daemon.proc is not None
+            try:
+                await asyncio.wait_for(daemon.proc.wait(), timeout=PROMPT_TIMEOUT)
+                exited = True
+            except asyncio.TimeoutError:
+                exited = False
+            check(
+                "daemon/ctrl-c: live pending prompt does not block shutdown",
+                exited,
+                "daemon still running" if not exited else "",
+            )
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        await daemon.stop()
+
+    # --- daemon: Ctrl+C exits while a command is running ---------------------
+    port = _free_port()
+    daemon = Daemon(port)
+    await daemon_start_and_wait(daemon)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "child.pid"
+            pos = daemon.buffer_len()
+            task = asyncio.create_task(
+                daemon_tool_call(
+                    daemon.port,
+                    ["bash", "-c", f"echo $$ > {shlex.quote(str(pidfile))}; exec sleep 30"],
+                )
+            )
+            try:
+                await asyncio.to_thread(daemon.wait_for, "Approve?", PROMPT_TIMEOUT, pos)
+                daemon.feed_answer("y")
+                deadline = time.monotonic() + PROMPT_TIMEOUT
+                while time.monotonic() < deadline and not pidfile.exists():
+                    await asyncio.sleep(0.05)
+                child_pid = int(pidfile.read_text().strip()) if pidfile.exists() else None
+                os.write(daemon.master, b"\x03")
+                assert daemon.proc is not None
+                try:
+                    await asyncio.wait_for(daemon.proc.wait(), timeout=PROMPT_TIMEOUT)
+                    exited = True
+                except asyncio.TimeoutError:
+                    exited = False
+                child_running = False
+                if child_pid is not None:
+                    deadline = time.monotonic() + PROMPT_TIMEOUT
+                    while True:
+                        try:
+                            state = Path(f"/proc/{child_pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                            child_running = state != "Z"
+                        except (FileNotFoundError, ProcessLookupError, IndexError):
+                            child_running = False
+                        if not child_running or time.monotonic() >= deadline:
+                            break
+                        await asyncio.sleep(0.05)
+                    if child_running:
+                        try:
+                            os.killpg(child_pid, 9)
+                        except OSError:
+                            pass
+                check(
+                    "daemon/ctrl-c: running command and child are stopped on shutdown",
+                    exited and child_pid is not None and not child_running,
+                    "daemon still running" if not exited else f"child_pid={child_pid} running={child_running}",
+                )
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
     finally:
         await daemon.stop()
 

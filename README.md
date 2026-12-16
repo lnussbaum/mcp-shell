@@ -176,7 +176,7 @@ libraries.
 ## Quick start
 
 ```sh
-.venv/bin/python test_mcp_shell.py   # 23 checks, ~20s, all must pass
+.venv/bin/python test_mcp_shell.py   # 25 checks, ~20s, all must pass
 ```
 
 ## Daemon usage (the sandbox-evasion setup)
@@ -190,7 +190,8 @@ MCP_SHELL_DEBUG=1 .venv/bin/mcp-shell
 
 `python -m mcp_shell` and `.venv/bin/python mcp_shell.py` work too. (The
 `daemon` argument is optional — the daemon is the only mode.) Press Ctrl+C to
-stop it; a prompt waiting for an answer does not block shutdown.
+stop it; a pending prompt or running command does not block shutdown (running
+commands are killed).
 
 It prints its endpoint and setup once:
 
@@ -334,7 +335,7 @@ reason in the tool error.
 
 ## Tests
 
-`test_mcp_shell.py` (24 checks, ~20s) drives the daemon over real
+`test_mcp_shell.py` (25 checks, ~20s) drives the daemon over real
 streamable-HTTP MCP connections; daemon checks run it on a real PTY (via
 `login_tty`, so the daemon genuinely owns a controlling terminal), except the
 `daemon/no-tty` fail-closed check:
@@ -344,8 +345,9 @@ streamable-HTTP MCP connections; daemon checks run it on a real PTY (via
   reason, prompt fidelity against control characters, flushed type-ahead,
   approval choices (`y` vs `v`), output validation (release, refusal with
   optional reason, output fidelity, capped output), credential-less HTTP
-  reachability, Ctrl+C shutdown with a pending prompt, no-tty fail-closed,
-  no-shell literal metacharacters, missing executable, bad cwd, cwd,
+  reachability, Ctrl+C shutdown with a live call (pending prompt or running
+  command), no-tty fail-closed, no-shell literal metacharacters, missing
+  executable, bad cwd, cwd,
   environment inheritance + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV`
   restriction, serialized execution, timeout kill
 
