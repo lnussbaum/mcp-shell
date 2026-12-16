@@ -166,6 +166,11 @@ dpkg-buildpackage -us -uc
 sudo apt install ../mcp-shell_*.deb
 ```
 
+The package uses `dh-virtualenv` to bundle `mcp` and its Python dependencies
+in `/usr/lib/mcp-shell`, so the build fetches them from PyPI and the
+installed package only depends on the system Python and base runtime
+libraries.
+
 ## Quick start
 
 ```sh

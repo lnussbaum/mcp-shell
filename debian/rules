@@ -1,8 +1,29 @@
 #!/usr/bin/make -f
 
-%:
-	dh $@ --buildsystem=pybuild
+export DH_VIRTUALENV_INSTALL_ROOT = /usr/lib
 
-override_dh_auto_test:
-	# The end-to-end suite needs the runtime MCP dependencies and a PTY;
-	# run it explicitly outside the package build.
+.PHONY: override_dh_virtualenv override_dh_dwz override_dh_strip override_dh_shlibdeps
+
+%:
+	dh $@ --with python-virtualenv
+
+override_dh_virtualenv:
+	dh_virtualenv \
+		--python /usr/bin/python3 \
+		--builtin-venv \
+		--requirements debian/requirements.txt \
+		--extra-pip-arg --no-cache-dir \
+		--extra-pip-arg --no-compile
+	find debian/mcp-shell -type d -name __pycache__ -prune -exec rm -rf {} +
+	rm -f debian/mcp-shell/usr/lib/mcp-shell/.gitignore
+
+# manylinux wheels in site-packages are not system libraries: leave them unstripped
+# and keep dwz/dh_shlibdeps from processing their bundled shared objects.
+override_dh_dwz:
+	dh_dwz --exclude=/site-packages/
+
+override_dh_strip:
+	dh_strip --exclude=/site-packages/
+
+override_dh_shlibdeps:
+	dh_shlibdeps --exclude=/site-packages/

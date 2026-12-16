@@ -20,9 +20,9 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   pull requests. Its runner has no controlling terminal, as the no-tty checks
   require.
 - Debian package: `dpkg-buildpackage -us -uc` builds a native `3.0` package
-  (`../mcp-shell_*.deb`). Runtime Python dependencies live in
-  `debian/control`; `debian/py3dist-overrides` maps PyPI `mcp` to
-  `python3-mcp`.
+  (`../mcp-shell_*.deb`). dh-virtualenv bundles `mcp` and its dependencies
+  from `debian/requirements.txt` into `/usr/lib/mcp-shell`;
+  `debian/mcp-shell.links` exposes `mcp-shell` in `/usr/bin`.
 - Manual daemon for poking (pick a non-default port so you don't collide
   with a real instance): `MCP_SHELL_DEBUG=1 MCP_SHELL_PORT=7901 .venv/bin/mcp-shell`
 
