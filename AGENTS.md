@@ -42,8 +42,9 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   keystrokes are discarded.
 - `daemon_call_tool(...)` opens a NEW MCP session per call and waits for the
   single command prompt. Use its `answer=` parameter; don't hand-roll the
-  sequence. With `answer=None` it cancels and awaits the client task, leaving
-  the daemon prompt pending (used by `daemon/ctrl-c`).
+  sequence. A refusal answer can carry a reason (`answer="n wrong dir"`,
+  `output_answer="n secret"`). With `answer=None` it cancels and awaits the
+  client task, leaving the daemon prompt pending (used by `daemon/ctrl-c`).
   `_wait_prompt_or_task(...)` is the shared prompt/task race.
 - `command_prompt_marker=` overrides the command-prompt wait marker: a
   displayed command containing `Approve?` would otherwise satisfy the
@@ -77,6 +78,11 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   bytes could erase, overwrite, or fake prompt lines.
 - `_tty_confirm` flushes pending input (`termios.tcflush(TCIFLUSH)`) before
   writing a prompt, so type-ahead cannot approve an unseen command.
+- `_tty_confirm` returns `_TerminalReply(answer, reason)`. A refusal may carry
+  an optional reason after `n`/`no` (or as the whole refusal text); `_visible`
+  escapes it before the terminal note and the tool error, and both command and
+  output refusals include it. Without a reason, preserve the existing
+  "did not approve" error wording.
 - `_validate_output_at_terminal` shows the exact capped result and splits
   output only on `\n`, so `_visible` escapes every other control character
   instead of letting output create prompt lines.

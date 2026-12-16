@@ -5,13 +5,14 @@ Spawns the daemon over a real PTY (login_tty gives it a genuine controlling
 terminal, like a human launch) and drives it over real streamable-HTTP MCP
 connections:
 
-  per-command approval, command refusal, prompt fidelity against control
-  characters, flushed type-ahead, terminal-chosen output validation (release,
-  refusal, control-character fidelity, capped output, `y` skips review),
-  credential-less HTTP reachability, Ctrl+C shutdown with a pending prompt,
-  no-tty fail-closed, no-shell literal metacharacters, missing executable,
-  bad cwd, cwd, environment inheritance and stripping, MCP_SHELL_ENV
-  restriction, timeout kill, usage error on an unknown run mode.
+  per-command approval, command refusal (with optional reason), prompt
+  fidelity against control characters, flushed type-ahead, terminal-chosen
+  output validation (release, refusal with optional reason, control-character
+  fidelity, capped output, `y` skips review), credential-less HTTP
+  reachability, Ctrl+C shutdown with a pending prompt, no-tty fail-closed,
+  no-shell literal metacharacters, missing executable, bad cwd, cwd,
+  environment inheritance and stripping, MCP_SHELL_ENV restriction, timeout
+  kill, usage error on an unknown run mode.
 
 Run:  .venv/bin/python test_mcp_shell.py
 """
@@ -360,6 +361,23 @@ async def main() -> None:
         pos = daemon.buffer_len()
         ok, text = await daemon_call_tool(
             daemon,
+            ["echo", "refuse-reason"],
+            answer="n wrong working directory",
+            label="refuse-reason",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/tty-refuse-reason: optional reason shown and returned",
+            (not ok)
+            and "wrong working directory" in text
+            and b"refused" in prompt
+            and b"wrong working directory" in prompt,
+            text[:200],
+        )
+
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
             ["echo", "safe\x1b[2K\x1b[1A", "fake\nApprove? [y/N] y\r"],
             command_prompt_marker="command approval requested",
             label="prompt-fidelity",
@@ -438,6 +456,26 @@ async def main() -> None:
             and "not transmitted" in text.lower()
             and "withheld-secret" not in text
             and b"output withheld" in prompt,
+            text[:200],
+        )
+
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
+            ["echo", "withheld-reason-secret"],
+            answer="v",
+            output_answer="n contains credentials",
+            label="validate-output-refuse-reason",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/validate-output-refuse-reason: optional reason shown and returned",
+            (not ok)
+            and "not transmitted" in text.lower()
+            and "contains credentials" in text
+            and "withheld-reason-secret" not in text
+            and b"output withheld" in prompt
+            and b"contains credentials" in prompt,
             text[:200],
         )
 

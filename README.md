@@ -51,10 +51,13 @@ terminal, as described below.
 Every `run_command` call prompts on the server's controlling terminal
 (`/dev/tty`) and blocks until you answer. An explicit `y` runs the command,
 `v` runs it with an output review (see below), and anything else — `n`, Enter,
-EOF, a missing terminal — refuses it (fail-closed). The prompt and your answer
-never pass through the MCP client, so a compromised client cannot approve on
-your behalf, cannot choose whether output is reviewed, and cannot forge,
-hide, or auto-answer the confirmation.
+EOF, a missing terminal — refuses it (fail-closed). A refusal can carry an
+optional reason: type `n <reason>` or `no <reason>` (for example
+`n wrong working directory`). The reason is shown on the terminal and
+returned to the MCP client in the tool error so the model can adjust. The
+prompt and your answer never pass through the MCP client, so a compromised
+client cannot approve on your behalf, cannot choose whether output is
+reviewed, and cannot forge, hide, or auto-answer the confirmation.
 
 There is one confirmation channel by design: the terminal. Alternatives
 were ruled out on security and reliability grounds — an in-client form
@@ -104,15 +107,17 @@ exit 0
 Release this output to the client? [y/N]
 ```
 
-- Anything else refuses the command altogether.
+- Anything else refuses the command altogether, optionally with a reason
+  (`n wrong directory`).
 
 So the choice is entirely out-of-band: the MCP client asks for a command, and
 the human at the terminal decides whether to approve it with or without an
 output review. There is no client-side flag or configuration for it. If the
 release prompt gets anything other than `y` — `n`, Enter, EOF, a missing
-terminal — a tool error is raised and no output is transmitted. Control
-characters in the output are shown as literal escapes, so output cannot
-repaint the prompt.
+terminal — a tool error is raised and no output is transmitted. A refusal
+there can carry an optional reason too (`n contains credentials`), echoed at
+the terminal and returned in the tool error. Control characters in the output
+are shown as literal escapes, so output cannot repaint the prompt.
 
 ## What "validation" means (and what it doesn't)
 
@@ -157,7 +162,7 @@ Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
 ## Quick start
 
 ```sh
-.venv/bin/python test_mcp_shell.py   # 21 checks, ~20s, all must pass
+.venv/bin/python test_mcp_shell.py   # 23 checks, ~20s, all must pass
 ```
 
 ## Daemon usage (the sandbox-evasion setup)
@@ -192,14 +197,15 @@ lines and the HTTP logs. A prompt looks like this on your terminal:
 
     $ git status
 v approves and reviews the output before it is sent to the client.
+n optionally followed by a reason refuses the command.
 
 Approve? [y/N/v]
 ```
 
 with the command bolded, long commands wrapped (never truncated), and an
 immediate `✓ approved — running`, `✓ approved — output review pending`, or
-`✗ refused` verdict after your keystroke, plus a dim `↳ finished: exit 0` line
-when the command completes. Control characters in the command are shown as
+`✗ refused` verdict (with the reason, if you gave one) after your keystroke,
+plus a dim `↳ finished: exit 0` line when the command completes. Control characters in the command are shown as
 literal escapes, and keystrokes typed before a prompt opens are discarded —
 nothing client-controlled can repaint or auto-answer the prompt. Answering `v`
 adds an output prompt asking `Release this output to the client? [y/N]`.
@@ -234,8 +240,8 @@ Or by hand in `opencode.jsonc` (global: `~/.config/opencode/opencode.jsonc`);
 
 Check with `opencode mcp list` (should show `connected` once enabled). Every
 `run_command` call prompts `Approve?` with the exact command at the daemon
-terminal. Answer `y` to proceed, or `v` to review the output before it is
-released.
+terminal. Answer `y` to proceed, `v` to review the output before it is
+released, or `n <reason>` to refuse with an optional reason for the model.
 
 ## Tool: `run_command`
 
@@ -248,7 +254,8 @@ Returns `command` (shell-quoted, control-character-escaped display),
 `exit_code`, `stdout`, `stderr`, `timed_out`, `truncated`. Whether output is
 reviewed first is decided at the terminal, not by a tool argument; a refusal
 or missing terminal at that gate raises a tool error instead, and no output
-is transmitted.
+is transmitted. Command and output refusals include the optional terminal
+reason in the tool error.
 
 ## Security model
 
@@ -313,18 +320,19 @@ is transmitted.
 
 ## Tests
 
-`test_mcp_shell.py` (21 checks, ~20s) drives the daemon over real
+`test_mcp_shell.py` (23 checks, ~20s) drives the daemon over real
 streamable-HTTP MCP connections against a real PTY (via `login_tty`, so the
 daemon genuinely owns a controlling terminal):
 
 - usage error for an unknown run mode
-- daemon: approval without any session prompt, command refusal, prompt
-  fidelity against control characters, flushed type-ahead, approval choices
-  (`y` vs `v`), output validation (release, refusal, output fidelity, capped
-  output), credential-less HTTP reachability, Ctrl+C shutdown with a pending
-  prompt, no-tty fail-closed, no-shell literal metacharacters, missing
-  executable, bad cwd, cwd, environment inheritance + `MCP_SHELL_*`
-  stripping, `MCP_SHELL_ENV` restriction, timeout kill
+- daemon: approval without any session prompt, command refusal with optional
+  reason, prompt fidelity against control characters, flushed type-ahead,
+  approval choices (`y` vs `v`), output validation (release, refusal with
+  optional reason, output fidelity, capped output), credential-less HTTP
+  reachability, Ctrl+C shutdown with a pending prompt, no-tty fail-closed,
+  no-shell literal metacharacters, missing executable, bad cwd, cwd,
+  environment inheritance + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV`
+  restriction, timeout kill
 
 ```sh
 .venv/bin/python test_mcp_shell.py

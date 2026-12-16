@@ -40,7 +40,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 import anyio
 from anyio import open_process
@@ -220,6 +220,34 @@ def _tty_note(msg: str) -> None:
         os.close(fd)
 
 
+class _TerminalReply(NamedTuple):
+    """Outcome of a terminal prompt: normalized answer and refusal reason."""
+
+    answer: str  # "y", an alt_approved key (e.g. "v"), or "n" for any refusal
+    reason: str  # optional refusal reason, empty when none was given
+
+
+def _refusal_reason(raw: str) -> str:
+    """Extract the optional reason from a refusal reply.
+
+    `n` / `no` alone refuse without a reason; `n <reason>` or `no: <reason>`
+    keep the rest as the reason. Any other non-approved text is treated as
+    the reason itself, so both `n too risky` and `too risky` work.
+    """
+    text = raw.strip()
+    match = re.match(r"(?i)^no?(?=$|[\s,;:-])(?:[\s,;:-]+(.*))?$", text)
+    if not match:
+        return text
+    return (match.group(1) or "").strip()
+
+
+def _refusal_error(prefix: str, reason: str) -> str:
+    """Tool error text for a refusal, including the human's reason if any."""
+    if reason:
+        return f"{prefix} user refused at the terminal: {_visible(reason)}."
+    return f"{prefix} user did not approve at the terminal."
+
+
 def _tty_confirm(
     header: str,
     body: list[tuple[str, str]],
@@ -228,7 +256,7 @@ def _tty_confirm(
     refused_note: str,
     hint: str = "[y/N]",
     alt_approved: dict[str, str] | None = None,
-) -> str:
+) -> _TerminalReply:
     """Render a clear approval prompt at the terminal and read the answer.
 
     Fail-closed: any error, EOF, or a missing terminal raises OSError, which
@@ -272,17 +300,26 @@ def _tty_confirm(
             if not b or b == b"\n":
                 break
             answer += b
-        verdict = answer.strip().lower().decode("utf-8", errors="replace")
-        if verdict in ("y", "yes"):
+        raw = answer.strip().decode("utf-8", errors="replace")
+        normalized = raw.lower()
+        reason = ""
+        if normalized in ("y", "yes"):
+            reply = _TerminalReply("y", "")
             note = _styled(tty_fd, f"{_BOLD};{_GREEN}", f"✓ {approved_note}")
-        elif alt_approved and verdict in alt_approved:
-            note = _styled(tty_fd, f"{_BOLD};{_GREEN}", f"✓ {alt_approved[verdict]}")
+        elif alt_approved and normalized in alt_approved:
+            reply = _TerminalReply(normalized, "")
+            note = _styled(tty_fd, f"{_BOLD};{_GREEN}", f"✓ {alt_approved[normalized]}")
         else:
-            note = _styled(tty_fd, f"{_BOLD};{_RED}", f"✗ {refused_note}")
+            reason = _refusal_reason(raw)
+            reply = _TerminalReply("n", reason)
+            refused_text = refused_note
+            if reason:
+                refused_text += f" — {_visible(reason)}"
+            note = _styled(tty_fd, f"{_BOLD};{_RED}", f"✗ {refused_text}")
         os.write(tty_fd, (note + "\n").encode("utf-8"))
     finally:
         os.close(tty_fd)
-    return verdict
+    return reply
 
 
 # Serializes terminal prompts AND moves the blocking read off the event
@@ -291,7 +328,9 @@ def _tty_confirm(
 _prompt_lock = asyncio.Lock()
 
 
-def _resolve_prompt(future: asyncio.Future[str], value: str, exc: BaseException | None) -> None:
+def _resolve_prompt(
+    future: asyncio.Future[_TerminalReply], value: _TerminalReply, exc: BaseException | None
+) -> None:
     """Hand a prompt thread's outcome back to the event loop."""
     if future.done() or future.get_loop().is_closed():
         return
@@ -309,7 +348,7 @@ async def _prompt_at_terminal(
     refused_note: str,
     hint: str = "[y/N]",
     alt_approved: dict[str, str] | None = None,
-) -> str:
+) -> _TerminalReply:
     """Ask a question at the terminal without blocking the event loop.
 
     The prompt runs in a dedicated daemon thread, NOT the loop's default
@@ -319,9 +358,9 @@ async def _prompt_at_terminal(
     """
     async with _prompt_lock:
         loop = asyncio.get_running_loop()
-        future: asyncio.Future[str] = loop.create_future()
+        future: asyncio.Future[_TerminalReply] = loop.create_future()
 
-        def report(value: str, exc: BaseException | None) -> None:
+        def report(value: _TerminalReply, exc: BaseException | None) -> None:
             try:
                 loop.call_soon_threadsafe(_resolve_prompt, future, value, exc)
             except RuntimeError:
@@ -331,7 +370,7 @@ async def _prompt_at_terminal(
             try:
                 answer = _tty_confirm(header, body, question, approved_note, refused_note, hint, alt_approved)
             except Exception as e:  # the awaiting coroutine needs this failure
-                report("", e)
+                report(_TerminalReply("n", ""), e)
             else:
                 report(answer, None)
 
@@ -362,10 +401,11 @@ async def _validate_output_at_terminal(result: dict[str, object]) -> None:
         if lines and lines[-1] == "":
             lines.pop()
         body.extend(("plain", f"    │ {line}") for line in lines or ["(empty)"])
+    body.append(("dim", "y releases the output; n optionally followed by a reason withholds it."))
     body.append(("plain", ""))
     _debug(f"output validation requested for: {display}")
     try:
-        answer = await _prompt_at_terminal(
+        reply = await _prompt_at_terminal(
             header="output release requested",
             body=body,
             question="Release this output to the client?",
@@ -377,9 +417,9 @@ async def _validate_output_at_terminal(result: dict[str, object]) -> None:
             f"Output not transmitted: cannot open the terminal for validation "
             f"({e.errno}: {e.strerror})."
         ) from e
-    _debug(f"output release answer for {display}: {answer!r}")
-    if answer not in ("y", "yes"):
-        raise ToolError("Output not transmitted: user did not approve at the terminal.")
+    _debug(f"output release answer for {display}: {reply.answer!r} reason={reply.reason!r}")
+    if reply.answer != "y":
+        raise ToolError(_refusal_error("Output not transmitted:", reply.reason))
 
 
 async def _confirm_tty(argv: list[str]) -> tuple[list[str], bool]:
@@ -393,11 +433,12 @@ async def _confirm_tty(argv: list[str]) -> tuple[list[str], bool]:
     display = _argv_to_string(argv)
     _debug(f"tty confirmation requested for: {display}")
     try:
-        answer = await _prompt_at_terminal(
+        reply = await _prompt_at_terminal(
             header="command approval requested",
             body=[
                 ("code", "$ " + display),
                 ("dim", "v approves and reviews the output before it is sent to the client."),
+                ("dim", "n optionally followed by a reason refuses the command."),
             ],
             question="Approve?",
             approved_note="approved — running",
@@ -410,12 +451,12 @@ async def _confirm_tty(argv: list[str]) -> tuple[list[str], bool]:
             f"Command not run: cannot open the terminal for confirmation ({e.errno}: {e.strerror}). "
             "The server must be started from an interactive terminal."
         ) from e
-    _debug(f"tty answer for {display!r}: {answer!r}")
-    if answer in ("y", "yes"):
+    _debug(f"tty answer for {display!r}: {reply.answer!r} reason={reply.reason!r}")
+    if reply.answer == "y":
         return argv, False
-    if answer == "v":
+    if reply.answer == "v":
         return argv, True
-    raise ToolError("Command not run: user did not approve at the terminal.")
+    raise ToolError(_refusal_error("Command not run:", reply.reason))
 
 
 # ---------------------------------------------------------------------------
@@ -548,7 +589,8 @@ server = MCPServer(
         "human answers. The working directory starts at the server process's directory. "
         "Output is capped; long-running commands are killed after a timeout. "
         "The human approving at the terminal may choose to review the output "
-        "before it is returned to you."
+        "before it is returned to you. A refusal may include the human's "
+        "reason in the tool error so you can adjust."
     ),
     annotations=ToolAnnotations(
         title="Run a shell command (requires terminal confirmation)",
