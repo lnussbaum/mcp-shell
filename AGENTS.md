@@ -40,7 +40,11 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   already happened once). Feed answers only after the prompt appeared.
 - `daemon_call_tool(...)` opens a NEW MCP session per call and waits for the
   single command prompt. Use its `answer=` parameter; don't hand-roll the
-  sequence.
+  sequence. `_wait_prompt_or_task(...)` is the shared prompt/task race it
+  uses.
+- `command_prompt_marker=` overrides the command-prompt wait marker: a
+  displayed command containing `Approve?` would otherwise satisfy the
+  marker before the real prompt appears.
 - Tests pick free ports; a daemon already listening on 7801 does not
   collide with the suite.
 
@@ -56,6 +60,12 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   happens").
 - Terminal prompts must run off the event loop (`asyncio.to_thread`) and be
   serialized (`_prompt_lock`), or a blocked `os.read` freezes the server.
+
+## Terminal prompt invariants
+
+- Client-controlled text shown on `/dev/tty` goes through `_visible` (in
+  `_argv_to_string` and again at `_tty_confirm`'s body boundary). Raw control
+  bytes could erase, overwrite, or fake prompt lines.
 
 ## Conventions
 

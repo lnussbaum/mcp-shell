@@ -99,9 +99,29 @@ ENV_RESTRICT: frozenset[str] | None = (
     else None
 )
 
+def _visible(text: str) -> str:
+    """Render control characters as literal escapes, never as terminal bytes.
+
+    The client controls argv and HTTP headers, and those reach the approval
+    prompt on /dev/tty. Raw ESC/CR/newline sequences there could erase,
+    overwrite, or fake prompt lines, so everything shown must be printable.
+    """
+    out = []
+    for ch in text:
+        if ch.isprintable():
+            out.append(ch)
+        elif ord(ch) <= 0xFF:
+            out.append(f"\\x{ord(ch):02x}")
+        elif ord(ch) <= 0xFFFF:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(f"\\U{ord(ch):08x}")
+    return "".join(out)
+
+
 def _argv_to_string(argv: list[str]) -> str:
-    """Render argv as a shell-quoted string for display in confirmations."""
-    return " ".join(shlex.quote(a) for a in argv)
+    """Render argv as a shell-quoted, terminal-safe string for display."""
+    return _visible(" ".join(shlex.quote(a) for a in argv))
 
 
 def _build_env() -> dict[str, str]:
@@ -222,6 +242,9 @@ def _tty_confirm(
         head = _styled(tty_fd, f"{_BOLD};{_YELLOW}", f"⚠ mcp-shell — {header}")
         out = ["", sep, head, ""]
         for kind, text in body:
+            # _visible is the terminal boundary: client-supplied text must
+            # never write raw control sequences to the prompt.
+            text = _visible(text)
             if kind == "code":
                 # The thing you are approving: wrapped, indented, bold.
                 for line in _wrap(text, "    ", width).split("\n"):

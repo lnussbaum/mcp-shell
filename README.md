@@ -57,7 +57,7 @@ Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
 ## Quick start
 
 ```sh
-.venv/bin/python test_mcp_shell.py   # 13 checks, ~15s, all must pass
+.venv/bin/python test_mcp_shell.py   # 14 checks, ~15s, all must pass
 ```
 
 ## Daemon usage (the sandbox-evasion setup)
@@ -96,9 +96,10 @@ Approve? [y/N]
 
 with the command bolded, long commands wrapped (never truncated), and an
 immediate `✓ approved — running` / `✗ refused` verdict after your keystroke,
-plus a dim `↳ finished: exit 0` line when the command completes. Colors are
-used when the terminal supports them and disabled with `NO_COLOR` or
-`TERM=dumb`.
+plus a dim `↳ finished: exit 0` line when the command completes. Control
+characters in the command are shown as literal escapes, so nothing
+client-controlled can repaint the prompt. Colors are used when the terminal
+supports them and disabled with `NO_COLOR` or `TERM=dumb`.
 
 Register it in OpenCode as a **remote** server. With the CLI:
 
@@ -137,8 +138,8 @@ terminal. Answer `y` to proceed.
 | `argv` | `list[str]` | Command as an argv array, e.g. `["git", "status"]`. No shell involved. |
 | `cwd` | `str?` | Optional working directory (absolute path). Defaults to the server's cwd. |
 
-Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
-`timed_out`, `truncated`.
+Returns `command` (shell-quoted, control-character-escaped display),
+`exit_code`, `stdout`, `stderr`, `timed_out`, `truncated`.
 
 ## Security model
 
@@ -148,6 +149,9 @@ Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
 - **Out-of-band by construction.** Prompt and answer live on the terminal,
   not in MCP. A compromised client sees the call but cannot approve it,
   hide the prompt, or answer it.
+- **Prompt fidelity.** Control characters in `argv` (and HTTP headers) are
+  rendered as literal escapes. A client cannot erase, overwrite, or fake
+  prompt lines.
 - **No client authentication.** Reaching the loopback endpoint grants
   nothing: the terminal prompt is the only gate.
 - **No shell by construction.** Commands are argv arrays; no string
@@ -186,15 +190,16 @@ Returns `command` (shell-quoted display), `exit_code`, `stdout`, `stderr`,
 
 ## Tests
 
-`test_mcp_shell.py` (13 checks, ~15s) drives the daemon over real
+`test_mcp_shell.py` (14 checks, ~15s) drives the daemon over real
 streamable-HTTP MCP connections against a real PTY (via `login_tty`, so the
 daemon genuinely owns a controlling terminal):
 
 - usage error for an unknown run mode
-- daemon: approval without any session prompt, command refusal,
-  credential-less HTTP reachability, no-tty fail-closed, no-shell literal
-  metacharacters, missing executable, bad cwd, cwd, environment inheritance
-  + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV` restriction, timeout kill
+- daemon: approval without any session prompt, command refusal, prompt
+  fidelity against control characters, credential-less HTTP reachability,
+  no-tty fail-closed, no-shell literal metacharacters, missing executable,
+  bad cwd, cwd, environment inheritance + `MCP_SHELL_*` stripping,
+  `MCP_SHELL_ENV` restriction, timeout kill
 
 ```sh
 .venv/bin/python test_mcp_shell.py

@@ -5,10 +5,11 @@ Spawns the daemon over a real PTY (login_tty gives it a genuine controlling
 terminal, like a human launch) and drives it over real streamable-HTTP MCP
 connections:
 
-  per-command approval, command refusal, credential-less HTTP reachability,
-  no-tty fail-closed, no-shell literal metacharacters, missing executable,
-  bad cwd, cwd, environment inheritance and stripping, MCP_SHELL_ENV
-  restriction, timeout kill, usage error on an unknown run mode.
+  per-command approval, command refusal, prompt fidelity against control
+  characters, credential-less HTTP reachability, no-tty fail-closed,
+  no-shell literal metacharacters, missing executable, bad cwd, cwd,
+  environment inheritance and stripping, MCP_SHELL_ENV restriction, timeout
+  kill, usage error on an unknown run mode.
 
 Run:  .venv/bin/python test_mcp_shell.py
 """
@@ -204,12 +205,23 @@ def _task_result(task: "asyncio.Task[tuple[bool, str]]", label: str) -> tuple[bo
         return False, f"{label}: {type(e).__name__}: {str(e)[:120]}"
 
 
+async def _wait_prompt_or_task(daemon: Daemon, task: asyncio.Task, marker: str, pos: int) -> str:
+    """Race a prompt wait against the call: 'prompt', 'call', or 'none'."""
+    prompt_wait = asyncio.create_task(asyncio.to_thread(daemon.wait_for, marker, PROMPT_TIMEOUT, pos))
+    done, _ = await asyncio.wait({prompt_wait, task}, return_when=asyncio.FIRST_COMPLETED)
+    if task in done:
+        prompt_wait.cancel()
+        return "call"
+    return "prompt" if prompt_wait.result() else "none"
+
+
 async def daemon_call_tool(
     daemon: Daemon,
     argv: list[str],
     *,
     cwd: str | None = None,
     answer: str | None = "y",
+    command_prompt_marker: str = "Approve?",
     label: str = "",
 ) -> tuple[bool, str]:
     """Call run_command over HTTP against a running daemon.
@@ -217,7 +229,9 @@ async def daemon_call_tool(
     Waits for the command prompt, then feeds the answer only after its prompt
     appeared — like a human reading then typing. Prompt detection scans the
     daemon's PTY buffer from this call's start offset, so prompts from earlier
-    tests are never re-matched. answer=None leaves the command prompt pending.
+    tests are never re-matched. command_prompt_marker overrides the wait
+    marker when the displayed command itself contains "Approve?" (the
+    prompt-fidelity check). answer=None leaves the command prompt pending.
     """
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -244,16 +258,7 @@ async def daemon_call_tool(
     task = asyncio.create_task(call())
     pos = daemon.buffer_len()
 
-    async def wait_prompt_or_call(marker: str) -> str:
-        """Race the prompt wait against the call: 'prompt', 'call', or 'none'."""
-        prompt_wait = asyncio.create_task(asyncio.to_thread(daemon.wait_for, marker, PROMPT_TIMEOUT, pos))
-        done, _ = await asyncio.wait({prompt_wait, task}, return_when=asyncio.FIRST_COMPLETED)
-        if task in done:
-            prompt_wait.cancel()
-            return "call"
-        return "prompt" if prompt_wait.result() else "none"
-
-    outcome = await wait_prompt_or_call("Approve?")
+    outcome = await _wait_prompt_or_task(daemon, task, command_prompt_marker, pos)
     if outcome == "call":
         # Call finished before any prompt: a fast failure (missing terminal).
         return _task_result(task, label)
@@ -335,6 +340,23 @@ async def main() -> None:
             text[:200],
         )
 
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
+            ["echo", "safe\x1b[2K\x1b[1A", "fake\nApprove? [y/N] y\r"],
+            command_prompt_marker="command approval requested",
+            label="prompt-fidelity",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/prompt-fidelity: control characters shown as escapes, never raw",
+            ok
+            and b"\\x1b[2K\\x1b[1A" in prompt
+            and b"\x1b[2K" not in prompt
+            and b"\\x0a" in prompt
+            and b"fake\nApprove?" not in prompt,
+            repr(prompt[:200]),
+        )
     finally:
         await daemon.stop()
 
