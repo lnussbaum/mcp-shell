@@ -10,7 +10,7 @@ There is exactly one run mode (this daemon) and one confirmation mode: the
 terminal.
 
   Every command must be approved by the human at this server's controlling
-  terminal (/dev/tty) with an explicit y. Fail-closed: EOF, a missing
+  terminal (/dev/tty) with an explicit y or v. Fail-closed: EOF, a missing
   terminal, or any other answer refuses the command. The confirmation never
   passes through the MCP client, so a compromised client cannot approve.
 
@@ -225,6 +225,8 @@ def _tty_confirm(
     question: str,
     approved_note: str,
     refused_note: str,
+    hint: str = "[y/N]",
+    alt_approved: dict[str, str] | None = None,
 ) -> str:
     """Render a clear approval prompt at the terminal and read the answer.
 
@@ -260,7 +262,7 @@ def _tty_confirm(
             else:
                 out.append(text)
         out.append("")
-        out.append(_styled(tty_fd, _BOLD, question) + " [y/N] ")
+        out.append(_styled(tty_fd, _BOLD, question) + f" {hint} ")
         os.write(tty_fd, "\n".join(out).encode("utf-8"))
         # Read one line, byte by byte, until \n or EOF.
         answer = b""
@@ -272,6 +274,8 @@ def _tty_confirm(
         verdict = answer.strip().lower().decode("utf-8", errors="replace")
         if verdict in ("y", "yes"):
             note = _styled(tty_fd, f"{_BOLD};{_GREEN}", f"✓ {approved_note}")
+        elif alt_approved and verdict in alt_approved:
+            note = _styled(tty_fd, f"{_BOLD};{_GREEN}", f"✓ {alt_approved[verdict]}")
         else:
             note = _styled(tty_fd, f"{_BOLD};{_RED}", f"✗ {refused_note}")
         os.write(tty_fd, (note + "\n").encode("utf-8"))
@@ -292,26 +296,81 @@ async def _prompt_at_terminal(
     question: str,
     approved_note: str,
     refused_note: str,
+    hint: str = "[y/N]",
+    alt_approved: dict[str, str] | None = None,
 ) -> str:
-    """Ask a yes/no question at the terminal without blocking the event loop."""
+    """Ask a question at the terminal without blocking the event loop."""
     async with _prompt_lock:
-        return await asyncio.to_thread(_tty_confirm, header, body, question, approved_note, refused_note)
+        return await asyncio.to_thread(
+            _tty_confirm, header, body, question, approved_note, refused_note, hint, alt_approved
+        )
 
 
-async def _confirm_tty(argv: list[str]) -> list[str]:
-    """Prompt the human at the terminal to approve the command. Fail-closed.
+async def _validate_output_at_terminal(result: dict[str, object]) -> None:
+    """Show a command's output at the terminal and require an explicit y.
 
-    Everything other than an explicit y/Y refuses the command.
+    Reached when the human answered `v` at the command approval prompt:
+    nothing about the output reaches the MCP client until it is released.
+    Fail-closed: any other answer, EOF, or a missing terminal raises ToolError.
+    """
+    display = str(result["command"])
+    body: list[tuple[str, str]] = [("code", "$ " + display)]
+    body.append(
+        ("dim", f"exit {result['exit_code']}" + (" (timed out)" if result["timed_out"] else ""))
+    )
+    if result["truncated"]:
+        body.append(("dim", f"output capped at {OUTPUT_CAP_BYTES} bytes per stream"))
+    for label, data in (("stdout", str(result["stdout"])), ("stderr", str(result["stderr"]))):
+        body.append(("plain", ""))
+        body.append(("plain", f"  {label}:"))
+        # Split only on \n; _visible (applied at the prompt boundary) shows
+        # every other control character as an escape instead of a line break.
+        lines = data.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        body.extend(("plain", f"    │ {line}") for line in lines or ["(empty)"])
+    body.append(("plain", ""))
+    _debug(f"output validation requested for: {display}")
+    try:
+        answer = await _prompt_at_terminal(
+            header="output release requested",
+            body=body,
+            question="Release this output to the client?",
+            approved_note="output released",
+            refused_note="output withheld",
+        )
+    except OSError as e:
+        raise ToolError(
+            f"Output not transmitted: cannot open the terminal for validation "
+            f"({e.errno}: {e.strerror})."
+        ) from e
+    _debug(f"output release answer for {display}: {answer!r}")
+    if answer not in ("y", "yes"):
+        raise ToolError("Output not transmitted: user did not approve at the terminal.")
+
+
+async def _confirm_tty(argv: list[str]) -> tuple[list[str], bool]:
+    """Approve the command at the terminal and choose whether to review output.
+
+    Returns (argv, validate_output). `y` runs the command and returns its
+    output normally; `v` runs it and holds the output for a second terminal
+    prompt before anything is sent to the client. Everything else refuses
+    the command (fail-closed), so the choice is out of the client's hands.
     """
     display = _argv_to_string(argv)
     _debug(f"tty confirmation requested for: {display}")
     try:
         answer = await _prompt_at_terminal(
             header="command approval requested",
-            body=[("code", "$ " + display)],
+            body=[
+                ("code", "$ " + display),
+                ("dim", "v approves and reviews the output before it is sent to the client."),
+            ],
             question="Approve?",
             approved_note="approved — running",
             refused_note="refused — command not run",
+            hint="[y/N/v]",
+            alt_approved={"v": "approved — output review pending"},
         )
     except OSError as e:
         raise ToolError(
@@ -319,9 +378,11 @@ async def _confirm_tty(argv: list[str]) -> list[str]:
             "The server must be started from an interactive terminal."
         ) from e
     _debug(f"tty answer for {display!r}: {answer!r}")
-    if answer not in ("y", "yes"):
-        raise ToolError("Command not run: user did not approve at the terminal.")
-    return argv
+    if answer in ("y", "yes"):
+        return argv, False
+    if answer == "v":
+        return argv, True
+    raise ToolError("Command not run: user did not approve at the terminal.")
 
 
 # ---------------------------------------------------------------------------
@@ -452,7 +513,9 @@ server = MCPServer(
         "server's terminal before it runs; a rejection, or a failure to obtain "
         "confirmation, means the command is not executed — the call blocks until the "
         "human answers. The working directory starts at the server process's directory. "
-        "Output is capped; long-running commands are killed after a timeout."
+        "Output is capped; long-running commands are killed after a timeout. "
+        "The human approving at the terminal may choose to review the output "
+        "before it is returned to you."
     ),
     annotations=ToolAnnotations(
         title="Run a shell command (requires terminal confirmation)",
@@ -483,7 +546,7 @@ async def run_command(
     if not argv or not all(isinstance(a, str) and a for a in argv):
         raise ToolError("argv must be a non-empty list of non-empty strings.")
 
-    argv_to_run = await _confirm_tty(argv)
+    argv_to_run, validate_output = await _confirm_tty(argv)
 
     _debug(f"executing: {_argv_to_string(argv_to_run)}")
     result = await _run(argv_to_run, cwd)
@@ -493,6 +556,8 @@ async def run_command(
     else:
         note = f"↳ finished: exit {result['exit_code']}"
     _tty_note(str(note))
+    if validate_output:
+        await _validate_output_at_terminal(result)
     return result
 
 

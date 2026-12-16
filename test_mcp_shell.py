@@ -6,11 +6,12 @@ terminal, like a human launch) and drives it over real streamable-HTTP MCP
 connections:
 
   per-command approval, command refusal, prompt fidelity against control
-  characters, flushed type-ahead, credential-less HTTP reachability, no-tty
-  fail-closed,
-  no-shell literal metacharacters, missing executable, bad cwd, cwd,
-  environment inheritance and stripping, MCP_SHELL_ENV restriction, timeout
-  kill, usage error on an unknown run mode.
+  characters, flushed type-ahead, terminal-chosen output validation (release,
+  refusal, control-character fidelity, capped output, `y` skips review),
+  credential-less HTTP reachability, no-tty fail-closed, no-shell literal
+  metacharacters, missing executable, bad cwd, cwd, environment inheritance
+  and stripping, MCP_SHELL_ENV restriction, timeout kill, usage error on an
+  unknown run mode.
 
 Run:  .venv/bin/python test_mcp_shell.py
 """
@@ -222,7 +223,9 @@ async def daemon_call_tool(
     *,
     cwd: str | None = None,
     answer: str | None = "y",
+    output_answer: str | None = None,
     command_prompt_marker: str = "Approve?",
+    output_prompt_marker: str = "Release this output to the client?",
     label: str = "",
 ) -> tuple[bool, str]:
     """Call run_command over HTTP against a running daemon.
@@ -232,7 +235,9 @@ async def daemon_call_tool(
     daemon's PTY buffer from this call's start offset, so prompts from earlier
     tests are never re-matched. command_prompt_marker overrides the wait
     marker when the displayed command itself contains "Approve?" (the
-    prompt-fidelity check). answer=None leaves the command prompt pending.
+    prompt-fidelity check). Answer `v` at the command prompt to choose output
+    validation; output_answer then feeds the release prompt. answer=None
+    leaves the command prompt pending.
     """
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
@@ -270,6 +275,14 @@ async def daemon_call_tool(
         task.cancel()
         return False, f"{label}: command prompt left pending"
     daemon.feed_answer(answer)
+    if output_answer is not None:
+        outcome = await _wait_prompt_or_task(daemon, task, output_prompt_marker, pos)
+        if outcome == "call":
+            return _task_result(task, label)
+        if outcome == "none":
+            task.cancel()
+            return False, f"{label}: output release prompt never appeared"
+        daemon.feed_answer(output_answer)
     try:
         return await task
     except Exception as e:  # noqa: BLE001 — harness must not crash the suite
@@ -363,13 +376,105 @@ async def main() -> None:
         # the next prompt opens, not consumed as that prompt's answer.
         pos = daemon.buffer_len()
         daemon.feed_answer("y")
-        ok, text = await daemon_call_tool(
-            daemon, ["echo", "type-ahead"], answer="n", label="type-ahead"
-        )
+        ok, text = await daemon_call_tool(daemon, ["echo", "type-ahead"], answer="n", label="type-ahead")
         prompt = daemon._buf[pos:]
         check(
             "daemon/type-ahead: pending keystrokes flushed, not reused as approval",
             (not ok) and "did not approve" in text.lower() and b"refused" in prompt,
+            text[:200],
+        )
+    finally:
+        await daemon.stop()
+
+    # --- daemon: terminal validation of command output ------------------------
+    port = _free_port()
+    daemon = Daemon(port)
+    await daemon_start_and_wait(daemon)
+    try:
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
+            ["echo", "release-me"],
+            answer="v",
+            output_answer="y",
+            label="validate-output",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/validate-output: v approves, released output reaches the client",
+            ok
+            and "release-me" in text
+            and b"[y/N/v]" in prompt
+            and b"output review pending" in prompt
+            and b"output released" in prompt,
+            text[:200],
+        )
+
+        # The normal `y` approval must not add an output-review prompt.
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(daemon, ["echo", "no-review"], label="no-review")
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/no-output-review: y approves and returns output directly",
+            ok and "no-review" in text and b"Release this output" not in prompt,
+            text[:200],
+        )
+
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
+            ["echo", "withheld-secret"],
+            answer="v",
+            output_answer="n",
+            label="validate-output-refuse",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/validate-output-refuse: refusal withholds output as an error",
+            (not ok)
+            and "not transmitted" in text.lower()
+            and "withheld-secret" not in text
+            and b"output withheld" in prompt,
+            text[:200],
+        )
+
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
+            ["echo", "-e", "safe\\x1b[2Ksecret"],
+            answer="v",
+            output_answer="y",
+            label="validate-output-fidelity",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/validate-output-fidelity: control characters in output shown as escapes",
+            ok and b"\\x1b[2Ksecret" in prompt and b"\x1b[2Ksecret" not in prompt,
+            text[:200],
+        )
+    finally:
+        await daemon.stop()
+
+    # --- daemon: validation shows exactly the capped output -----------------
+    port = _free_port()
+    daemon = Daemon(port, env_extra={"MCP_SHELL_OUTPUT_CAP": "64"})
+    await daemon_start_and_wait(daemon)
+    try:
+        pos = daemon.buffer_len()
+        ok, text = await daemon_call_tool(
+            daemon,
+            ["bash", "-c", "printf 'START%sEND' \"$(head -c 300 /dev/zero | tr '\\0' x)\""],
+            answer="v",
+            output_answer="y",
+            label="validate-output-cap",
+        )
+        prompt = daemon._buf[pos:]
+        check(
+            "daemon/validate-output-cap: capped output validated before release",
+            ok
+            and '"truncated": true' in text
+            and b"output capped at 64 bytes per stream" in prompt
+            and b"stdout truncated at 64 bytes" in prompt,
             text[:200],
         )
     finally:

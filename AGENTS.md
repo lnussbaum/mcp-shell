@@ -46,7 +46,11 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   uses.
 - `command_prompt_marker=` overrides the command-prompt wait marker: a
   displayed command containing `Approve?` would otherwise satisfy the
-  marker before the real prompt appears.
+  marker before the real prompt appears. `output_prompt_marker=` does the
+  same for the output-release prompt, whose body contains command output.
+- Answering `v` at the command prompt (pass `answer="v"`) adds a second,
+  output-release prompt; `output_answer=` feeds it. Without it, no release
+  prompt is expected and a `v` call would block at the terminal.
 - Tests pick free ports; a daemon already listening on 7801 does not
   collide with the suite.
 
@@ -70,6 +74,12 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
   bytes could erase, overwrite, or fake prompt lines.
 - `_tty_confirm` flushes pending input (`termios.tcflush(TCIFLUSH)`) before
   writing a prompt, so type-ahead cannot approve an unseen command.
+- `_validate_output_at_terminal` shows the exact capped result and splits
+  output only on `\n`, so `_visible` escapes every other control character
+  instead of letting output create prompt lines.
+- The command approval prompt offers `y` (run, no review) and `v` (run, then
+  review output); `_confirm_tty` returns `(argv, validate_output)`. The MCP
+  client cannot choose or skip the review — the decision is out-of-band.
 
 ## Conventions
 

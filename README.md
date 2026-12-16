@@ -16,10 +16,11 @@ touch.
 ## Confirmation: one mode, the terminal
 
 Every `run_command` call prompts on the server's controlling terminal
-(`/dev/tty`) and blocks until you answer. An explicit `y` runs the command;
-anything else — `n`, Enter, EOF, a missing terminal — refuses it
-(fail-closed). The prompt and your answer never pass through the MCP client,
-so a compromised client cannot approve on your behalf, and cannot forge,
+(`/dev/tty`) and blocks until you answer. An explicit `y` runs the command,
+`v` runs it with an output review (see below), and anything else — `n`, Enter,
+EOF, a missing terminal — refuses it (fail-closed). The prompt and your answer
+never pass through the MCP client, so a compromised client cannot approve on
+your behalf, cannot choose whether output is reviewed, and cannot forge,
 hide, or auto-answer the confirmation.
 
 There is one confirmation channel by design: the terminal. Alternatives
@@ -38,8 +39,47 @@ There is no per-session authorization or credential check: the daemon binds
 to `127.0.0.1` only (with DNS-rebinding protection), so reaching the
 endpoint is not a privilege worth gating. The terminal approval is the sole
 gate — a local process can ask for commands, but nothing runs without your
-`y`. This keeps one out-of-band channel instead of a second, weaker in-band
-one.
+`y` or `v`. This keeps one out-of-band channel instead of a second, weaker
+in-band one.
+
+## Output validation (chosen at the terminal)
+
+The command approval prompt offers three answers:
+
+```text
+Approve? [y/N/v]
+```
+
+- `y` runs the command and returns its output to the client as usual.
+- `v` runs the command, then holds the output: the exact result that would be
+  returned — both capped streams, the exit code, and timeout/truncation status —
+  is shown at the daemon's terminal and must be released with an explicit `y`:
+
+```text
+────────────────────────────────────────────────────────────────────────
+⚠ mcp-shell — output release requested
+
+    $ echo secret
+exit 0
+
+  stdout:
+    │ secret
+
+  stderr:
+    │ (empty)
+
+Release this output to the client? [y/N]
+```
+
+- Anything else refuses the command altogether.
+
+So the choice is entirely out-of-band: the MCP client asks for a command, and
+the human at the terminal decides whether to approve it with or without an
+output review. There is no client-side flag or configuration for it. If the
+release prompt gets anything other than `y` — `n`, Enter, EOF, a missing
+terminal — a tool error is raised and no output is transmitted. Control
+characters in the output are shown as literal escapes, so output cannot
+repaint the prompt.
 
 ## Installation
 
@@ -57,7 +97,7 @@ Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
 ## Quick start
 
 ```sh
-.venv/bin/python test_mcp_shell.py   # 15 checks, ~15s, all must pass
+.venv/bin/python test_mcp_shell.py   # 20 checks, ~20s, all must pass
 ```
 
 ## Daemon usage (the sandbox-evasion setup)
@@ -90,17 +130,20 @@ lines and the HTTP logs. A prompt looks like this on your terminal:
 ⚠ mcp-shell — command approval requested
 
     $ git status
+v approves and reviews the output before it is sent to the client.
 
-Approve? [y/N]
+Approve? [y/N/v]
 ```
 
 with the command bolded, long commands wrapped (never truncated), and an
-immediate `✓ approved — running` / `✗ refused` verdict after your keystroke,
-plus a dim `↳ finished: exit 0` line when the command completes. Control
-characters in the command are shown as literal escapes, and keystrokes typed
-before a prompt opens are discarded — nothing client-controlled can repaint
-or auto-answer the prompt. Colors are used when the terminal supports them
-and disabled with `NO_COLOR` or `TERM=dumb`.
+immediate `✓ approved — running`, `✓ approved — output review pending`, or
+`✗ refused` verdict after your keystroke, plus a dim `↳ finished: exit 0` line
+when the command completes. Control characters in the command are shown as
+literal escapes, and keystrokes typed before a prompt opens are discarded —
+nothing client-controlled can repaint or auto-answer the prompt. Answering `v`
+adds an output prompt asking `Release this output to the client? [y/N]`.
+Colors are used when the terminal supports them and disabled with `NO_COLOR`
+or `TERM=dumb`.
 
 Register it in OpenCode as a **remote** server. With the CLI:
 
@@ -130,7 +173,8 @@ Or by hand in `opencode.jsonc` (global: `~/.config/opencode/opencode.jsonc`);
 
 Check with `opencode mcp list` (should show `connected` once enabled). Every
 `run_command` call prompts `Approve?` with the exact command at the daemon
-terminal. Answer `y` to proceed.
+terminal. Answer `y` to proceed, or `v` to review the output before it is
+released.
 
 ## Tool: `run_command`
 
@@ -140,20 +184,29 @@ terminal. Answer `y` to proceed.
 | `cwd` | `str?` | Optional working directory (absolute path). Defaults to the server's cwd. |
 
 Returns `command` (shell-quoted, control-character-escaped display),
-`exit_code`, `stdout`, `stderr`, `timed_out`, `truncated`.
+`exit_code`, `stdout`, `stderr`, `timed_out`, `truncated`. Whether output is
+reviewed first is decided at the terminal, not by a tool argument; a refusal
+or missing terminal at that gate raises a tool error instead, and no output
+is transmitted.
 
 ## Security model
 
 - **Terminal confirmation, fail-closed.** The command runs only on an
-  explicit `y` at the server's terminal. Every other outcome — decline,
-  EOF, missing `/dev/tty`, client disconnect — refuses.
+  explicit `y` (normal) or `v` (with output review) at the server's terminal.
+  Every other outcome — decline, EOF, missing `/dev/tty`, client disconnect —
+  refuses.
 - **Out-of-band by construction.** Prompt and answer live on the terminal,
   not in MCP. A compromised client sees the call but cannot approve it,
   hide the prompt, or answer it.
-- **Prompt fidelity.** Control characters in `argv` (and HTTP headers) are
-  rendered as literal escapes, and the terminal's pending input is flushed
-  before each prompt is shown. A client cannot erase, overwrite, or fake
-  prompt lines, and type-ahead cannot answer a prompt you have not read.
+- **Prompt fidelity.** Control characters in `argv` (and HTTP headers), and
+  in validated output, are rendered as literal escapes, and the terminal's
+  pending input is flushed before each prompt is shown. A client cannot erase,
+  overwrite, or fake prompt lines, and type-ahead cannot answer a prompt you
+  have not read.
+- **Terminal-chosen output validation.** Answering `v` at the approval prompt
+  shows the exact capped output at the terminal and requires a second explicit
+  `y` before anything is returned to the client; anything else raises a tool
+  error. The client cannot choose or skip this decision.
 - **No client authentication.** Reaching the loopback endpoint grants
   nothing: the terminal prompt is the only gate.
 - **No shell by construction.** Commands are argv arrays; no string
@@ -192,16 +245,18 @@ Returns `command` (shell-quoted, control-character-escaped display),
 
 ## Tests
 
-`test_mcp_shell.py` (15 checks, ~15s) drives the daemon over real
+`test_mcp_shell.py` (20 checks, ~20s) drives the daemon over real
 streamable-HTTP MCP connections against a real PTY (via `login_tty`, so the
 daemon genuinely owns a controlling terminal):
 
 - usage error for an unknown run mode
 - daemon: approval without any session prompt, command refusal, prompt
-  fidelity against control characters, flushed type-ahead, credential-less
-  HTTP reachability, no-tty fail-closed, no-shell literal metacharacters,
-  missing executable, bad cwd, cwd, environment inheritance + `MCP_SHELL_*`
-  stripping, `MCP_SHELL_ENV` restriction, timeout kill
+  fidelity against control characters, flushed type-ahead, approval choices
+  (`y` vs `v`), output validation (release, refusal, output fidelity, capped
+  output), credential-less HTTP reachability, no-tty fail-closed, no-shell
+  literal metacharacters, missing executable, bad cwd, cwd, environment
+  inheritance + `MCP_SHELL_*` stripping, `MCP_SHELL_ENV` restriction,
+  timeout kill
 
 ```sh
 .venv/bin/python test_mcp_shell.py
