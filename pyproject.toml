@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-shell"
+dynamic = ["version"]
+description = "Terminal-confirmed command runner for sandboxed MCP clients"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Lucas Nussbaum" }]
+keywords = ["mcp", "shell", "terminal", "confirmation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = ["mcp>=2.3,<3"]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.13",
+    "ruff>=0.9",
+]
+
+[project.scripts]
+mcp-shell = "mcp_shell:main"
+
+[project.urls]
+Repository = "https://github.com/lnussbaum/mcp-shell"
+
+[tool.setuptools]
+py-modules = ["mcp_shell"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mcp_shell.__version__" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = [".venv", "venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["mcp_shell.py", "test_mcp_shell.py"]
+ignore_missing_imports = true
+warn_unused_ignores = true

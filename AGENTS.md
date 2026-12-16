@@ -1,19 +1,26 @@
 # AGENTS.md
 
-Single-file MCP server (`mcp_shell.py`) plus an end-to-end test suite
+Single-module MCP server (`mcp_shell.py`, packaged via `pyproject.toml` with
+a `mcp-shell` console script) plus an end-to-end test suite
 (`test_mcp_shell.py`). One tool (`run_command`): a streamable-HTTP daemon on
 127.0.0.1 that runs commands without a shell (argv arrays), each approved by
 the human at the daemon's terminal (`/dev/tty`), fail-closed. The daemon is
-the only run mode — `mcp_shell.py stdio` is a usage error by design.
+the only run mode — `mcp-shell stdio` is a usage error by design.
 
 ## Commands
 
 - Setup: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
-- Full verification: `.venv/bin/python test_mcp_shell.py` (~10-15s, exit 1 on
-  any failure). This is the only gate — no pytest, no lint, no CI. Run it
-  after every change.
+  (that file is `-e .`; dev extras: `.venv/bin/pip install -e '.[dev]'`).
+- Full verification: `.venv/bin/python test_mcp_shell.py` (~20s, exit 1 on
+  any failure). This is the primary gate; run it after every change. No pytest
+  — the suite is a standalone async script.
+- Lint and types (from the `dev` extra, also run in CI): `.venv/bin/ruff check .`
+  and `.venv/bin/mypy` (configured in `pyproject.toml`).
+- CI: `.github/workflows/ci.yml` runs the suite, ruff, and mypy on pushes and
+  pull requests. Its runner has no controlling terminal, as the no-tty checks
+  require.
 - Manual daemon for poking (pick a non-default port so you don't collide
-  with a real instance): `MCP_SHELL_DEBUG=1 MCP_SHELL_PORT=7901 .venv/bin/python mcp_shell.py`
+  with a real instance): `MCP_SHELL_DEBUG=1 MCP_SHELL_PORT=7901 .venv/bin/mcp-shell`
 
 ## Test-suite quirks (read before touching tests)
 

@@ -41,11 +41,22 @@ authorizes that session for the daemon's lifetime; refusing it means every
 command from that session is refused. The authorization is dropped when the
 client disconnects (session DELETE). Disable with `MCP_SHELL_SESSION_AUTH=0`.
 
-## Quick start
+## Installation
+
+The project is a single-module package (`pyproject.toml`, setuptools). An
+editable install supplies the `mcp-shell` console script; dependencies come
+from `mcp>=2.3,<3`. Python 3.10+ is required.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -r requirements.txt   # -e .
+```
+
+Dev tooling and CI use `.venv/bin/pip install -e '.[dev]'` (ruff and mypy).
+
+## Quick start
+
+```sh
 .venv/bin/python test_mcp_shell.py   # 16 checks, ~10s, all must pass
 ```
 
@@ -55,10 +66,11 @@ Start the daemon **outside the sandbox**, in your own terminal:
 
 ```sh
 cd /path/to/mcp-shell
-MCP_SHELL_DEBUG=1 .venv/bin/python mcp_shell.py
+MCP_SHELL_DEBUG=1 .venv/bin/mcp-shell
 ```
 
-(The `daemon` argument is optional — the daemon is the only mode.)
+`python -m mcp_shell` and `.venv/bin/python mcp_shell.py` work too. (The
+`daemon` argument is optional — the daemon is the only mode.)
 
 It prints its endpoint and auth setup once:
 
@@ -192,6 +204,10 @@ daemon genuinely owns a controlling terminal):
 ```sh
 .venv/bin/python test_mcp_shell.py
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs that suite plus `ruff check .`
+and `mypy` from the `dev` extra on every push and pull request. CI runners have
+no controlling terminal, which the `daemon/no-tty*` checks require.
 
 ## Notes
 

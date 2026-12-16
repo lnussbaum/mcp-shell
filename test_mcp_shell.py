@@ -313,6 +313,7 @@ async def main() -> None:
         stderr=asyncio.subprocess.STDOUT,
         env={**os.environ, "MCP_SHELL_PORT": str(_free_port())},
     )
+    assert proc.stdout is not None
     out = (await proc.stdout.read()).decode("utf-8", errors="replace")
     await proc.wait()
     check(

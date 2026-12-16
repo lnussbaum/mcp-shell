@@ -49,7 +49,6 @@ from typing import Annotated
 
 import anyio
 from anyio import open_process
-
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -394,8 +393,8 @@ async def _run(argv: list[str], cwd: str | None = None) -> dict[str, object]:
             start_new_session=True,
             cwd=cwd,
         )
-    except FileNotFoundError:
-        raise ToolError(f"Command not started: executable {argv[0]!r} not found.")
+    except FileNotFoundError as e:
+        raise ToolError(f"Command not started: executable {argv[0]!r} not found.") from e
     async with proc:
         try:
             with anyio.move_on_after(EXEC_TIMEOUT_S):
