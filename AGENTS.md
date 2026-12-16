@@ -97,6 +97,12 @@ the only run mode — `mcp-shell stdio` is a usage error by design.
 - The command approval prompt offers `y` (run, no review) and `v` (run, then
   review output); `_confirm_tty` returns `(argv, validate_output)`. The MCP
   client cannot choose or skip the review — the decision is out-of-band.
+- Prompt reads use `select(..., 0.1)` around `os.read` and check
+  `_shutdown_requested`: SIGINT is consumed by the line discipline, so a bare
+  blocking read would never wake during shutdown. The server's signal handler
+  sets the event and kills `_active_command_pids` process groups; active calls
+  fail closed with "server is shutting down" instead of stalling uvicorn's
+  graceful shutdown.
 
 ## Conventions
 

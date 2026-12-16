@@ -35,12 +35,14 @@ import asyncio
 import contextlib
 import os
 import re
+import select
 import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
+from types import FrameType
 from typing import Annotated, NamedTuple
 
 import anyio
@@ -259,6 +261,28 @@ def _refusal_error(prefix: str, reason: str) -> str:
     return f"{prefix} user did not approve at the terminal."
 
 
+class _ShutdownRequested(Exception):
+    """Raised in a prompt thread when the daemon is shutting down."""
+
+
+# Set from the signal handler so a pending prompt wakes up and aborts instead
+# of keeping an active request alive while uvicorn waits for graceful exit.
+_shutdown_requested = threading.Event()
+
+# Process group ids of commands currently executing (each runs in its own
+# session), killed on shutdown so no detached child outlives the daemon.
+_active_command_pids: set[int] = set()
+
+
+def _kill_running_commands() -> None:
+    """Kill every command currently executing (whole process group)."""
+    for pid in list(_active_command_pids):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def _tty_confirm(
     header: str,
     body: list[tuple[str, str]],
@@ -277,6 +301,8 @@ def _tty_confirm(
     # Raw fd I/O: buffered text wrappers ("r+"/"rb+") on a tty can raise
     # UnsupportedOperation (not seekable) — and /dev/tty always pairs reads
     # and writes on the same fd, so one O_RDWR fd is all we need.
+    if _shutdown_requested.is_set():
+        raise _ShutdownRequested()
     tty_fd = os.open("/dev/tty", os.O_RDWR)
     try:
         # Drop type-ahead: keystrokes entered while no prompt was active stay
@@ -304,9 +330,16 @@ def _tty_confirm(
         out.append("")
         out.append(_styled(tty_fd, _BOLD, question) + f" {hint} ")
         os.write(tty_fd, "\n".join(out).encode("utf-8"))
-        # Read one line, byte by byte, until \n or EOF.
+        # Read one line, byte by byte, until \n or EOF. select() with a short
+        # timeout lets a shutdown request unblock the prompt thread: SIGINT is
+        # consumed by the line discipline and never reaches the read.
         answer = b""
         while True:
+            if _shutdown_requested.is_set():
+                raise _ShutdownRequested()
+            ready, _, _ = select.select([tty_fd], [], [], 0.1)
+            if not ready:
+                continue
             b = os.read(tty_fd, 1)
             if not b or b == b"\n":
                 break
@@ -427,6 +460,8 @@ async def _validate_output_at_terminal(result: dict[str, object]) -> None:
             approved_note="output released",
             refused_note="output withheld",
         )
+    except _ShutdownRequested as e:
+        raise ToolError("Output not transmitted: server is shutting down.") from e
     except OSError as e:
         raise ToolError(
             f"Output not transmitted: cannot open the terminal for validation "
@@ -461,6 +496,8 @@ async def _confirm_tty(argv: list[str]) -> tuple[list[str], bool]:
             hint="[y/N/v]",
             alt_approved={"v": "approved — output review pending"},
         )
+    except _ShutdownRequested as e:
+        raise ToolError("Command not run: server is shutting down.") from e
     except OSError as e:
         raise ToolError(
             f"Command not run: cannot open the terminal for confirmation ({e.errno}: {e.strerror}). "
@@ -506,27 +543,31 @@ async def _run(argv: list[str], cwd: str | None = None) -> dict[str, object]:
         )
     except FileNotFoundError as e:
         raise ToolError(f"Command not started: executable {argv[0]!r} not found.") from e
-    async with proc:
-        try:
-            with anyio.move_on_after(EXEC_TIMEOUT_S):
-                # Drain stdout and stderr concurrently so a full pipe can't deadlock.
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(_drain, proc.stdout, stdout_chunks)
-                    tg.start_soon(_drain, proc.stderr, stderr_chunks)
-                    await proc.wait()
-        finally:
-            if proc.returncode is None:
-                # Timeout (or cancellation): kill the whole process group.
-                timed_out = True
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
+    _active_command_pids.add(proc.pid)
+    try:
+        async with proc:
+            try:
+                with anyio.move_on_after(EXEC_TIMEOUT_S):
+                    # Drain stdout and stderr concurrently so a full pipe can't deadlock.
+                    async with anyio.create_task_group() as tg:
+                        tg.start_soon(_drain, proc.stdout, stdout_chunks)
+                        tg.start_soon(_drain, proc.stderr, stderr_chunks)
+                        await proc.wait()
+            finally:
+                if proc.returncode is None:
+                    # Timeout (or cancellation): kill the whole process group.
+                    timed_out = True
                     try:
-                        proc.kill()
-                    except ProcessLookupError:
-                        pass
-                with anyio.CancelScope(shield=True):
-                    await proc.wait()
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                    with anyio.CancelScope(shield=True):
+                        await proc.wait()
+    finally:
+        _active_command_pids.discard(proc.pid)
 
     stdout = b"".join(stdout_chunks)
     stderr = b"".join(stderr_chunks)
@@ -689,6 +730,12 @@ def main() -> None:
         ),
     )
 
+    class _Server(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+            super().handle_exit(sig, frame)
+            _shutdown_requested.set()
+            _kill_running_commands()
+
     config = uvicorn.Config(
         app,
         host="127.0.0.1",
@@ -696,8 +743,11 @@ def main() -> None:
         # Access logs are debug-only: they sandwich the approval prompts
         # and make them hard to read.
         log_level="debug" if DEBUG else "error",
+        # Safety net: after unblocking prompts and killing commands, shutdown
+        # should be immediate; never wait forever on a stuck request.
+        timeout_graceful_shutdown=2,
     )
-    uvicorn_server = uvicorn.Server(config)
+    uvicorn_server = _Server(config)
     debug_desc = "debug ON" if DEBUG else "debug off (MCP_SHELL_DEBUG=1 to enable)"
     print(
         f"mcp-shell daemon listening on http://127.0.0.1:{DAEMON_PORT}/mcp\n"
@@ -706,7 +756,10 @@ def main() -> None:
         f"  MCP_SHELL_PORT for the port.",
         file=sys.stderr,
     )
-    uvicorn_server.run()
+    try:
+        uvicorn_server.run()
+    except KeyboardInterrupt:
+        sys.exit(130)
 
 
 if __name__ == "__main__":
