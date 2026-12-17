@@ -563,11 +563,17 @@ async def main() -> None:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / "child.pid"
+            tmppidfile = Path(tmp) / "child.pid.tmp"
             pos = daemon.buffer_len()
             task = asyncio.create_task(
                 daemon_tool_call(
                     daemon.port,
-                    ["bash", "-c", f"echo $$ > {shlex.quote(str(pidfile))}; exec sleep 30"],
+                    [
+                        "bash",
+                        "-c",
+                        f"echo $$ > {shlex.quote(str(tmppidfile))} && "
+                        f"mv {shlex.quote(str(tmppidfile))} {shlex.quote(str(pidfile))}; exec sleep 30",
+                    ],
                 )
             )
             try:

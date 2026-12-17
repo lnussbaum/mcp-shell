@@ -152,7 +152,7 @@ credentials is inherently risky.
 
 The project is a single-module package (`pyproject.toml`, setuptools). An
 editable install supplies the `mcp-shell` console script; dependencies come
-from `mcp>=2.3,<3`. Python 3.10+ is required.
+from `mcp>=2.3,<3`. Python 3.11+ is required.
 
 ```sh
 python3 -m venv .venv

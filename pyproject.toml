@@ -7,7 +7,7 @@ name = "mcp-shell"
 dynamic = ["version"]
 description = "Terminal-confirmed command runner for sandboxed MCP clients"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Lucas Nussbaum" }]
@@ -18,7 +18,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -46,14 +45,14 @@ version = { attr = "mcp_shell.__version__" }
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py311"
 extend-exclude = [".venv", "venv"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 files = ["mcp_shell.py", "test_mcp_shell.py"]
 ignore_missing_imports = true
 warn_unused_ignores = true
